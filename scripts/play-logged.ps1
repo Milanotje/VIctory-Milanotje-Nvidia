@@ -8,6 +8,8 @@
 # -Profile   <from>,<to>: sample the busiest threads' stacks between those seconds after the start
 #            (VICTORY_PROFILE, crates/victory-loader/src/profile.rs) into profile.txt
 # -NoCardProfile  leave out the settings this PC's card gets (docs/PLAN-NVIDIA.md, B2)
+# -CaptureWorld   also saves pictures through the world's first minutes (every 8th frame, VICTORY_CAPTURE_WORLD):
+#                 to compare a cutscene between runs; costs some time a frame, so not for timing runs
 # Before the start it checks memory and warns (it does not stop) when the run is likely to run short.
 # Each run gets a folder of its own under out\runs\ (git-ignored):
 #   victory.log   what the layer says (frame-rate lines, warnings, errors)
@@ -24,7 +26,8 @@ param(
     [ValidateSet('series-s', 'series-x')][string]$Console = 'series-s',
     [hashtable]$More = @{},
     [string]$Profile,
-    [switch]$NoCardProfile
+    [switch]$NoCardProfile,
+    [switch]$CaptureWorld
 )
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $victory = Join-Path $root 'target\diag\victory.exe'
@@ -64,8 +67,15 @@ if (-not $NoCardProfile -and $cardName -match 'NVIDIA') {
     # Run 4 against run 3 (RTX 3070, standing still): 249 -> 211 ms a frame, p95 297 -> 237 ms.
     $cardProfile.VICTORY_SHARED_POOL = '1'
     $cardProfile.VICTORY_PIPELINE_SLOW_WORKERS = '5'
+    # Run 7 against run 6: no passes without room any more (701 a minute to 0), textures made again
+    # 103 to 19 a minute; render targets take about 1.5 GB of the 3 GB kept for them by default.
+    $cardProfile.VICTORY_CARD_ROOM_FOR_TARGETS_MB = '1900'
+    # Run 8 against run 7: title buffers from 1 MiB (not 16) in the card's memory: 165 -> 100 ms a frame,
+    # p95 188 -> 102 ms; the card's own time 110 -> 56 ms (it read them over PCIe before).
+    $cardProfile.VICTORY_CARD_BUFFERS_MIN_MB = '1'
 }
 foreach ($k in $cardProfile.Keys) { $settings[$k] = $cardProfile[$k] }
+if ($CaptureWorld) { $settings.VICTORY_CAPTURE_WORLD = '1' }
 if ($Profile) {
     $parts = $Profile -split ','
     if ($parts.Count -ne 2) { Write-Host "-Profile wants <from>,<to> in seconds, e.g. 600,660"; exit 1 }

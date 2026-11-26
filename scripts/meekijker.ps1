@@ -88,7 +88,8 @@ while ($true) {
     Look 'out' (Read-New 'out')
     $quiet = $false
     if ($at.log + $at.out -gt $before) { $lastGrowth = Get-Date; $stallSaid = $false }
-    $alive = [bool](Get-Process victory -ErrorAction SilentlyContinue)
+    # Its own run ends with summary.txt (a later run's process has the same name).
+    $alive = [bool](Get-Process victory -ErrorAction SilentlyContinue) -and -not (Test-Path (Join-Path $run 'summary.txt'))
     $elapsed = ((Get-Date) - $started).TotalSeconds
     if ($alive -and -not $stallSaid -and ((Get-Date) - $lastGrowth).TotalSeconds -gt 90) {
         $stallSaid = $true
