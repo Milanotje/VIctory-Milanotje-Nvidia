@@ -32,7 +32,8 @@ at the first place after the opening:
 | 4 | small shared buffers from a pool (`VICTORY_SHARED_POOL=1`) | **211 ms (4.7 fps), p95 237 ms** |
 | 5-6 | after a restart with a larger page file | 170 ms (5.9 fps), p95 181 ms |
 | 7 | 1.9 GB instead of 3 GB kept for render targets (`VICTORY_CARD_ROOM_FOR_TARGETS_MB=1900`) | 165 ms; textures no longer wait for room |
-| 8 | title buffers in the card's memory from 1 MiB up (`VICTORY_CARD_BUFFERS_MIN_MB=1`) | **100 ms (10 fps), p95 102 ms** |
+| 8 | title buffers in the card's memory from 1 MiB up (`VICTORY_CARD_BUFFERS_MIN_MB=1`) | 100 ms (10 fps), p95 102 ms |
+| 11 | textures at most 512 on a side from the start (`VICTORY_TEXTURE_MAX=512`) | **97 ms (10.3 fps), p95 104 ms**; textures load, none let go |
 
 For comparison, the same fork runs at about 45 ms (22 fps) on an i9-12900K with
 an RX 7900 XTX and 64 GB.
@@ -40,8 +41,11 @@ an RX 7900 XTX and 64 GB.
 The biggest single step was run 8: on cards up to 12 GB the layer put a title
 buffer in the card's memory only from 16 MiB up, so the card read most of them
 from the PC's memory over PCIe; its own time per frame went from 110 to 56 ms.
-The card's 8 GB is now over its budget and textures are let go again; that is
-next.
+That put the card's 8 GB over its budget; capping textures at 512 on a side
+from the start (run 11) keeps them on the card at a slightly softer picture.
+Tried and worse here: `VICTORY_LEVELS_ON_DEMAND=1` (the card went far over its
+budget, 2-3 fps) and `VICTORY_TEXTURE_ROOM_PERCENT=80` (rooms and characters
+went black).
 
 What was found on this card, and what is done about it:
 
@@ -55,7 +59,7 @@ What was found on this card, and what is done about it:
 | 7 compute pipelines refused by the driver (`E_INVALIDARG`) | open |
 | Title buffers under 16 MiB stayed in the PC's memory, read by the card over PCIe | **fixed** for this PC with `VICTORY_CARD_BUFFERS_MIN_MB=1` (in the NVIDIA profile): 165 to 100 ms |
 | 3 GB was kept for render targets that use about 1.5 GB | `VICTORY_CARD_ROOM_FOR_TARGETS_MB=1900` in the NVIDIA profile |
-| The card's 8 GB is full again with the buffers on it: textures are let go and made again | open |
+| The card's 8 GB is full again with the buffers on it: textures are let go and made again | `VICTORY_TEXTURE_MAX=512` in the NVIDIA profile (the layer lowered its cap only near a full card) |
 | Glass and screens that shaders draw into (a window, a phone) stay black: writes to textures the title placed itself are not mirrored | open |
 
 What is known to be wrong here:
@@ -91,7 +95,8 @@ scripts\play-logged.ps1 -Exe <path of your copy's executable>
 `scripts\play-logged.ps1` starts the title with the settings this fork is played
 with (those of `scripts\play.ps1`, the renderer patches, and on an NVIDIA card
 `VICTORY_SHARED_POOL=1`, `VICTORY_PIPELINE_SLOW_WORKERS=5`,
-`VICTORY_CARD_ROOM_FOR_TARGETS_MB=1900` and `VICTORY_CARD_BUFFERS_MIN_MB=1`), the Series S
+`VICTORY_CARD_ROOM_FOR_TARGETS_MB=1900`, `VICTORY_CARD_BUFFERS_MIN_MB=1` and
+`VICTORY_TEXTURE_MAX=512`), the Series S
 profile (1080p, no ray tracing) and the on-screen panel (F3 shows and hides it).
 Before the start it warns when memory is short. Each run writes
 `out\runs\<time>\`: the layer's log, a stats line every two seconds

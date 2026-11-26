@@ -109,7 +109,10 @@ Een wereldframe is een frameregel met 500 draws of meer en `being made 0`. De be
 | 5 | 22:12 | na herstart, wisselbestand 32 tot 48 GB; frame-opname | 166 tot 191 ms (5,2 tot 5,9 fps) volgens de frameregels | opname `C:\victory-capture\capture-1` |
 | 6 | 22:26 | (per ongeluk als run 5) | 170 ms (5,9 fps), p95 181 | bevestigt run 5 |
 | 7 | 22:33 | `VICTORY_CARD_ROOM_FOR_TARGETS_MB=1900` | 165 ms (6,1 fps), p95 188 | geen passes zonder ruimte meer |
-| 8 | 22:41 | `VICTORY_CARD_BUFFERS_MIN_MB=1` | **100 ms (10,0 fps), p95 102** | kaart 110 naar 56 ms per frame |
+| 8 | 22:41 | `VICTORY_CARD_BUFFERS_MIN_MB=1` | **100 ms (10,0 fps), p95 102** | kaart 110 naar 56 ms per frame; kaartgeheugen 7,9 GB, boven het budget |
+| 9 | 22:50 | `VICTORY_LEVELS_ON_DEMAND=1` | 2 tot 3 fps | **slechter**: kaartgeheugen 8,7 GB bij een budget van 6,9 GB, texturen ontbreken; niet gebruiken |
+| 10 | 22:56 | `VICTORY_TEXTURE_ROOM_PERCENT=80` | 100 ms | texturen wachten, kamer en personages zwart; niet gebruiken |
+| 11 | 23:03 | `VICTORY_TEXTURE_MAX=512` | **97 ms (10,3 fps), p95 104** | texturen laden, geen losgelaten texturen, kaart 7,5 GB; in het profiel |
 
 Ter vergelijking: op de RX 7900 XTX met de i9-12900K haalt de fork ongeveer 45 ms (22 fps).
 
@@ -154,7 +157,7 @@ Ter vergelijking: op de RX 7900 XTX met de i9-12900K haalt de fork ongeveer 45 m
 | **C2** | `victory warm` in de eigen bibliotheek | lage prioriteit (C1) | – |
 | **C3** | Meer workers voor trage pipelines | **gebouwd** (`VICTORY_PIPELINE_SLOW_WORKERS`), in het NVIDIA-profiel | – |
 | **D1** | Reserves van het kaartgeheugen voor 8 GB, als standaard | open | K4 |
-| **D2** | Grootste textuurniveau overslaan | open | K4 |
+| **D2** | Grootste textuurniveau overslaan | **klaar** met de bestaande schakelaar: `VICTORY_TEXTURE_MAX=512` (run 11: 97 ms, geen losgelaten texturen); in het NVIDIA-profiel | – |
 | **E1** | Geheugenbeleid voor 32 GB | open | – |
 | **F1** | Kleine GPU-buffers uit een pool | **klaar**: run 4 −15% (249 naar 211 ms), in het NVIDIA-profiel | – |
 | **F2** | Patch 2: gemiste schrijvers | **onderzocht**: de meeste zijn geen gemiste descriptor-schrijvers; nieuwe aanpak | – |
@@ -513,7 +516,13 @@ vertalingen zonder de game.
 - **Gelezen**: de laag kan een host-kopie al vanaf een later niveau maken ("textures from the first level
   viewed", `VICTORY_HELD_LEVELS`, `crates/victory-gpu/src/texture.rs` `upload_from` rond regel 728 en
   `resource.rs` `first_mip` rond regel 1259).
-- **Aanpak**: een nieuwe schakelaar (een naam als "texture skip levels") met waarde `n`: bij texturen boven een drempel (bijvoorbeeld
+- **Bestaat al** (gevonden 2026-11-26, 23:05): `VICTORY_TEXTURE_MAX=<zijde>` (`resource.rs` `over_cap`
+  rond regel 1298, gebruikt door `base_level`): een geplaatste 2D-textuur waarvan een zijde groter is,
+  krijgt een host-kopie vanaf een kleiner niveau. Zonder de schakelaar: 1024, vanaf 92% van het budget 512,
+  vanaf 97% 256. Op deze kaart begint het laden bij een lege kaart, dus worden de eerste duizenden texturen
+  op 1024 gemaakt en zit de ruimte al vast als de grens omlaag gaat. Eerst meten met
+  `VICTORY_TEXTURE_MAX=512` (run 11); pas als dat niet genoeg is, het onderstaande bouwen.
+- **Aanpak (oorspronkelijk)**: een nieuwe schakelaar (een naam als "texture skip levels") met waarde `n`: bij texturen boven een drempel (bijvoorbeeld
   4 MB) het eerste niveau van de host-kopie `n` hoger leggen; views beginnen bij dat niveau. Eén niveau
   scheelt driekwart van de bytes van zo'n textuur.
 - **Risico**: zachter beeld; de gebruiker beoordeelt `frames\`.
@@ -735,9 +744,11 @@ wacht.
 
 ## 5. Volgende drie stappen
 
-1. **Run 9 = K4 stap 3**: `-More @{VICTORY_LEVELS_ON_DEMAND='1'}` (het profiel zet de rest), vergeleken
-   met run 8 (100 ms): ruimte terugwinnen nu de buffers op de kaart staan (texturen losgelaten: 2387 per
-   minuut, kaartgeheugen boven het budget).
-2. **Run 10 = K3 stap 2**: `VICTORY_CARD_BUFFERS_MB=1024`, als run 9 ruimte vrijmaakt.
+1. **Run 9 = K4 stap 3** is gedaan en was slechter (`VICTORY_LEVELS_ON_DEMAND=1`: kaartgeheugen 8,7 GB bij
+   een budget van 6,9 GB, 2 tot 3 fps, texturen ontbreken). Niet gebruiken.
+2. **Run 10 en 11** zijn gedaan: 80% texturen was slechter; `VICTORY_TEXTURE_MAX=512` gaf 97 ms zonder
+   losgelaten texturen en staat in het profiel.
+3. **Nu**: V1 (zwarte telefoon en zwart glas, code), daarna K6 (de profielinstellingen standaard in de code
+   voor kaarten tot 8 GB) en T1 punt 4 (texturen die op het streamen van de game wachten).
 3. **V1** (zwart glas en telefoon) en **K6** (de pool en de instellingen van het profiel standaard aan in
    de code: `shadow.rs` `default_card_limits_mb` voor kaarten tot 8 GB).

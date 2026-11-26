@@ -73,6 +73,10 @@ if (-not $NoCardProfile -and $cardName -match 'NVIDIA') {
     # Run 8 against run 7: title buffers from 1 MiB (not 16) in the card's memory: 165 -> 100 ms a frame,
     # p95 188 -> 102 ms; the card's own time 110 -> 56 ms (it read them over PCIe before).
     $cardProfile.VICTORY_CARD_BUFFERS_MIN_MB = '1'
+    # Run 11 against run 8: textures at most 512 on a side from the start (the layer otherwise lowers its
+    # cap only from 92 % of the budget, after the first thousands were made at 1024): 100 -> 97 ms, no
+    # texture let go any more (2387 a minute), the card 7.9 -> 7.5 GB, textures load in the cutscene.
+    $cardProfile.VICTORY_TEXTURE_MAX = '512'
 }
 foreach ($k in $cardProfile.Keys) { $settings[$k] = $cardProfile[$k] }
 if ($CaptureWorld) { $settings.VICTORY_CAPTURE_WORLD = '1' }
