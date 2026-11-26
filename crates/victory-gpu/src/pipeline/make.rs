@@ -511,13 +511,22 @@ const MAKING: u8 = 3;
 /// the first minute and a half of the world ran at 0.5 to 1.6 s a frame,
 /// dropping up to 2,900 draws a frame (run shaders-1).
 /// `VICTORY_PIPELINE_SLOW=0`: in the order the title creates them, as before.
+/// `VICTORY_PIPELINE_SLOW_WORKERS=<n>`: that many instead of a quarter. On an
+/// RTX 3070 (run 3, 2026-11-26) 2 of 10 workers took about seven minutes of the
+/// world to make the ~600 pipelines its first scenes asked for, 718 of them
+/// known to take 1 to 22 s each; they only take slow ones when no draw waits.
 fn slow_limit() -> usize {
     static LIMIT: OnceLock<usize> = OnceLock::new();
     *LIMIT.get_or_init(|| {
+        let workers = worker_count(None, std::thread::available_parallelism().map_or(2, |n| n.get()));
         if std::env::var_os("VICTORY_PIPELINE_SLOW").is_some_and(|v| v == "0") {
             usize::MAX
+        } else if let Some(n) = std::env::var("VICTORY_PIPELINE_SLOW_WORKERS").ok().and_then(|v| v.trim().parse::<usize>().ok()) {
+            let n = n.clamp(1, workers);
+            tracing::info!(slow_workers = n, workers, "workers that may make pipelines known to be slow (VICTORY_PIPELINE_SLOW_WORKERS)");
+            n
         } else {
-            (worker_count(None, std::thread::available_parallelism().map_or(2, |n| n.get())) / 4).max(1)
+            (workers / 4).max(1)
         }
     })
 }

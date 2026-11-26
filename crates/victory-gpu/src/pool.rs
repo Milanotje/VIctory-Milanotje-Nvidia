@@ -424,6 +424,14 @@ struct Reclaim {
     methods: &'static [*const (); 3],
     references: AtomicU32,
     piece: Piece,
+    /// The pool the piece goes back to.
+    kind: Kind,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Texture,
+    Shared,
 }
 
 struct Methods([*const (); 3]);
@@ -460,8 +468,16 @@ unsafe extern "system" fn release(this: *mut c_void) -> u32 {
         let left = (*this.cast::<Reclaim>()).references.fetch_sub(1, Ordering::AcqRel) - 1;
         if left == 0 {
             let gone = Box::from_raw(this.cast::<Reclaim>());
-            HELD.fetch_sub(gone.piece.len, Ordering::Relaxed);
-            lock(&TEXTURES).give(gone.piece, now());
+            match gone.kind {
+                Kind::Texture => {
+                    HELD.fetch_sub(gone.piece.len, Ordering::Relaxed);
+                    lock(&TEXTURES).give(gone.piece, now());
+                }
+                Kind::Shared => {
+                    SHARED_STATS[3].fetch_sub(gone.piece.len, Ordering::Relaxed);
+                    lock(&SHARED).give(gone.piece, now());
+                }
+            }
         }
         left
     }
@@ -623,10 +639,11 @@ pub(crate) fn begun_before(texture: &ID3D12Resource) -> Option<u64> {
     unseen.get(&raw).copied().filter(|&begun| begun > finished)
 }
 
-/// Makes `texture` give `piece` back when the last reference to it goes.
-fn give_back_with(texture: &ID3D12Resource, piece: Piece) {
+/// Makes `texture` give `piece` back to the pool of `kind` when the last
+/// reference to it goes.
+fn give_back_with(texture: &ID3D12Resource, piece: Piece, kind: Kind) {
     const KEY: GUID = GUID::from_u128(0x6f0e2f0c_5a59_4b1e_9a3f_7f4d2c9be713);
-    let made = Box::into_raw(Box::new(Reclaim { methods: &RECLAIM.0, references: AtomicU32::new(1), piece }));
+    let made = Box::into_raw(Box::new(Reclaim { methods: &RECLAIM.0, references: AtomicU32::new(1), piece, kind }));
     // SAFETY: a COM object of ours with one reference, which this takes and
     // drops at the end; the texture takes its own.
     unsafe {
@@ -696,7 +713,7 @@ pub(crate) unsafe fn texture(
     match (result, made) {
         (Ok(()), Some(made)) => {
             HELD.fetch_add(piece.len, Ordering::Relaxed);
-            give_back_with(&made, piece);
+            give_back_with(&made, piece, Kind::Texture);
             made_now(&made);
             #[cfg(feature = "diagnostics")]
             {
@@ -726,9 +743,188 @@ pub(crate) unsafe fn texture(
     }
 }
 
+/// Shared buffers (`Host::shared_buffer`: memory of the PC that the processor
+/// maps and shaders read and write; host copies of title memory above all)
+/// cut from blocks made once (`VICTORY_SHARED_POOL=1`; off by default: each
+/// is an allocation of its own, as before).
+///
+/// Run 3 on an RTX 3070 (2026-11-26, out\runs\2026-11-26_21-07-44) made
+/// about a thousand of them a second, 1.5 KB on average, over 1,000,000 in
+/// 21 minutes. Each was a committed resource, made resident and then waited
+/// for until the card's address space had it (`crate::host::resident`,
+/// `crate::host::mapped`, the latter under one lock for every thread): in
+/// all 1.54 million waits for residency (328 s, the longest 2.4 s) and as
+/// many for the mapping (172 s), while the processor was 28 % busy. From a
+/// block, a buffer is one `CreatePlacedResource` and a `Map`; the block was
+/// made resident and mapped once.
+///
+/// As for textures: a piece given back rests [`REST`] before it is used
+/// again, and pieces are cut from a block that every submission begun
+/// before its making has left behind ([`Ripe`], one block ahead).
+pub(crate) fn shared_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SHARED_POOL").is_some_and(|v| v == "1"))
+}
+
+/// The largest shared buffer cut from a block; larger ones are allocations
+/// of their own (nearly all are a few KiB; a piece reused is zeroed).
+pub(crate) const SHARED_MAX: u64 = 1 << 20;
+
+/// Empty blocks of shared buffers kept (the PC's memory: 256 MiB).
+const SHARED_KEPT: usize = 4;
+
+static SHARED: Mutex<Pool<ID3D12Heap>> = Mutex::new(Pool::new(SHARED_KEPT));
+
+/// Since the start: shared buffers cut from blocks, asked for and not cut
+/// (no block, or the host refused), blocks made; and the bytes of the
+/// pieces held now.
+static SHARED_STATS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// A shared buffer of `size` bytes cut from a block, mapped: `None` when
+/// not pooled (too large, no block, the host refused), and the caller makes
+/// one of its own.
+pub(crate) fn shared(device: &ID3D12Device, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+    if !on() || !shared_on() || size > SHARED_MAX {
+        return None;
+    }
+    let made = shared_in_block(device, size);
+    let n = SHARED_STATS[usize::from(made.is_none())].fetch_add(1, Ordering::Relaxed) + 1;
+    if made.is_some() && n.is_multiple_of(50_000) || made.is_none() && n.is_power_of_two() {
+        tracing::info!(
+            "shared buffers from blocks (VICTORY_SHARED_POOL=1), since the start: {} cut, {} not, {} blocks made, {} alive now, {:.1} MB held",
+            SHARED_STATS[0].load(Ordering::Relaxed),
+            SHARED_STATS[1].load(Ordering::Relaxed),
+            SHARED_STATS[2].load(Ordering::Relaxed),
+            lock(&SHARED).blocks(),
+            SHARED_STATS[3].load(Ordering::Relaxed) as f64 / 1048576.0
+        );
+    }
+    made
+}
+
+fn shared_in_block(device: &ID3D12Device, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: size.max(1),
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+        ..Default::default()
+    };
+    // SAFETY: a plain query of a valid description.
+    let info = unsafe { device.GetResourceAllocationInfo(0, &[desc]) };
+    if info.SizeInBytes == u64::MAX {
+        return None;
+    }
+    // One block made ahead at most: they are the PC's memory.
+    let ripe = Ripe { ahead: usize::from(ahead() > 0), ..Ripe::now() };
+    let (piece, heap, again) = lock(&SHARED).take_ripe(info.SizeInBytes, info.Alignment.max(1), now(), ripe, || {
+        let desc = D3D12_HEAP_DESC {
+            SizeInBytes: BLOCK,
+            Properties: D3D12_HEAP_PROPERTIES {
+                Type: D3D12_HEAP_TYPE_CUSTOM,
+                CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_BACK,
+                MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
+                ..Default::default()
+            },
+            Alignment: 0,
+            Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS | crate::host::not_resident(),
+        };
+        let mut heap: Option<ID3D12Heap> = None;
+        // SAFETY: plain creation.
+        if let Err(e) = unsafe { device.CreateHeap(&desc, &mut heap) } {
+            crate::residency::allocation_error(&e);
+            tracing::warn!(error = %e, "no block of shared buffers");
+        }
+        if let Some(h) = &heap
+            && let Err(e) = crate::host::resident(device, h).and_then(|()| crate::host::mapped(device))
+        {
+            tracing::warn!(error = %e, "a block of shared buffers is not resident");
+            return None;
+        }
+        if heap.is_some() {
+            SHARED_STATS[2].fetch_add(1, Ordering::Relaxed);
+        }
+        heap
+    })?;
+    let mut made: Option<ID3D12Resource> = None;
+    let mut data = std::ptr::null_mut();
+    // SAFETY: the piece is no one else's; the heap lives while a piece of it
+    // is taken; the mapping is of a buffer in memory the processor maps.
+    let result = unsafe {
+        device.CreatePlacedResource(&heap, piece.start, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut made).and_then(|()| {
+            made.as_ref().ok_or_else(windows::core::Error::empty)?.Map(0, None, Some(&mut data))
+        })
+    };
+    match (result, made) {
+        (Ok(()), Some(made)) if !data.is_null() => {
+            SHARED_STATS[3].fetch_add(piece.len, Ordering::Relaxed);
+            give_back_with(&made, piece, Kind::Shared);
+            if again {
+                // As a buffer of its own would be: zeros.
+                // SAFETY: the mapping, `size` bytes, ours alone.
+                unsafe { std::ptr::write_bytes(data.cast::<u8>(), 0, size as usize) };
+            }
+            Some((made, data.cast()))
+        }
+        _ => {
+            lock(&SHARED).give(piece, now());
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A shared buffer cut from a block is mapped, starts as zeros, and its
+    /// piece comes back to the pool when the last reference goes (in the
+    /// pool's own terms: it rests, then is free again).
+    #[test]
+    fn a_shared_buffer_from_a_block_is_zeros_and_comes_back() {
+        let Some(host) = crate::host::host() else {
+            return; // no host GPU here
+        };
+        // (The switch is read once per process; ask the block path directly.)
+        let Some((buffer, data)) = shared_in_block(&host.device, 1536) else {
+            panic!("a shared buffer from a block");
+        };
+        // SAFETY: the mapping, 1536 bytes.
+        let bytes = unsafe { std::slice::from_raw_parts_mut(data, 1536) };
+        assert!(bytes.iter().all(|&b| b == 0));
+        bytes.fill(0xab);
+        let held = SHARED_STATS[3].load(Ordering::Relaxed);
+        assert!(held >= 1536);
+        drop(buffer);
+        assert!(SHARED_STATS[3].load(Ordering::Relaxed) < held, "the piece is given back when the buffer goes");
+    }
+
+    /// What a shared buffer costs, of its own and from a block (run with
+    /// `--ignored --nocapture` on the PC in question).
+    #[test]
+    #[ignore]
+    fn shared_buffer_costs() {
+        let Some(host) = crate::host::host() else {
+            return;
+        };
+        for (name, pooled) in [("of its own", false), ("from a block", true)] {
+            let started = std::time::Instant::now();
+            let mut kept = Vec::new();
+            for i in 0..2000 {
+                let made = if pooled { shared_in_block(&host.device, 1536) } else { host.shared_buffer(1536) };
+                kept.push(made.expect("a shared buffer").0);
+                if i % 4 == 3 {
+                    kept.clear();
+                }
+            }
+            let us = started.elapsed().as_micros() as f64 / 2000.0;
+            println!("shared buffer {name}: {us:.1} us each");
+        }
+    }
 
     #[test]
     fn a_failed_block_is_not_retried_for_each_small_upload() {
