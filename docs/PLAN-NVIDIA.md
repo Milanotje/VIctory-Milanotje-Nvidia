@@ -168,7 +168,114 @@ voor de framerate; C2 en C3 halen de zwarte fase na het laden weg; G-pakketten z
 | F1 | Gebouwd: `VICTORY_SHARED_POOL=1`. Oorzaak bevestigd: stilstaand 250 ms per seconde wachten op residency en 139 ms op mapping. Een buffer kost 297 µs zonder en 9,6 µs met de pool. Nog niet gemeten in de game. |
 | Run 4 | F1 en C3 gemeten: 249 naar **211 ms** per frame (4,7 fps), p95 297 naar 237 ms. Het wachten van de processor is ongeveer gehalveerd; de kaart staat nu op 94%. Beide schakelaars staan in het NVIDIA-profiel van het startscript. |
 | F2 | Onderzocht: de genoemde schrijvers zijn grotendeels geen gemiste descriptor-schrijvers (zie F2). Nieuwe aanpak beschreven. |
-| Volgende | De kaart is de rem: B2 (kaartgeheugen) en een frame-opname met `victory replay --timing detailed` om te zien welke passes de 112 ms kosten. Daarna B1 voor de commit-ruimte. |
+| Volgende | Fase 2 hieronder: de kaart is de rem. |
+
+## 2b. Fase 2: de kaart is de rem (na run 4)
+
+### Waar we staan
+
+Run 4, stilstaand: **211 ms per frame (4,7 fps)**. De kaart is 94% bezet en ongeveer 112 ms per frame
+bezig (op de RX 7900 XTX ongeveer 36 ms). De versturende thread wacht 122 ms per frame op de kaart.
+
+Wat er bekend is over waarom de kaart zo lang bezig is (**gemeten** in run 4, tenzij anders vermeld):
+
+| Feit | Waarom het ertoe doet |
+|---|---|
+| Kaartgeheugen: 6,3 GB van een budget van 7,0 GB in gebruik; 39.429 texturen zonder plek; 3763 passes zonder ruimte | De kaart zit vol; texturen wachten en worden heen en weer gezet |
+| **7,8 GB "gedeeld" geheugen in gebruik**: geheugen van de pc dat de kaart leest | Wat daar ligt leest de kaart over PCIe, vele malen trager dan uit zijn eigen geheugen |
+| Titelbuffers gaan pas naar het kaartgeheugen vanaf 16 MB, tot samen 512 MB (`card buffer limits ... card_buffers_min_kb=16384 card_buffers_max_mb=512`; **gelezen**: `shadow.rs` `default_card_limits_mb`, de klasse voor kaarten tot 12 GB). Op de 24 GB-kaart: vanaf 1 MB, tot ongeveer 6 GB | Op deze kaart leest de kaart bijna alle buffers van de game over PCIe |
+| Per frame 239 MB aan titelbuffers op de processor vergeleken, waarvan 207 MB in kopieën van 1 MB of meer; het log zegt zelf `VICTORY_CARD_BUFFERS_MIN_MB=1 would have the card look there` | Processortijd (21 ms "snapshots") die de kaart zou kunnen doen |
+| Commit 40,7 van 41,9 GB; wisselbestand 10 GB | Elke extra GB voor de kaart kan de run laten stoppen |
+
+**Vermoeden**: de 112 ms komt voor een groot deel van shaders die titelbuffers uit het geheugen van de pc
+lezen. Dat is te meten zonder de game: met een frame-opname en `victory replay --compare --buffers vram`.
+
+### Werkpakketten van fase 2
+
+| ID | Werkpakket | Wie | Hangt af van |
+|---|---|---|---|
+| **K0** | Wisselbestand vast op 32 tot 48 GB (= B1) | de gebruiker | – |
+| **K1** | Eén frame opnemen in de wereld | de gebruiker start, de sessie zet klaar | K0 aanbevolen |
+| **K2** | De opname afspelen en meten waar de kaarttijd zit | de sessie, zonder game | K1 |
+| **K3** | Titelbuffers naar het kaartgeheugen | runs | K2 |
+| **K4** | Ruimte maken op de kaart (= B2) | runs | – |
+| **K5** | Wat K2 aanwijst in de shaders | code | K2 |
+| **K6** | De pool standaard aan op NVIDIA, en zijn geheugen in de geheugenregel | code | één bevestigende run |
+
+#### K0 — Wisselbestand
+
+Zie B1. Zonder dit is elke run met meer kaartkopieën (K3) een gok: run 4 had nog 1,2 GB commit over.
+
+#### K1 — Eén frame opnemen
+
+- **Waar**: `docs/replay.md` (`VICTORY_RECORD`, `VICTORY_RECORD_AT`, het bestand `go`),
+  `crates/victory-gpu/src/replay/record.rs`.
+- **Klaarzetten**:
+  1. Een map buiten de repo met minstens 15 GB vrij, bijvoorbeeld `C:\victory-capture` (de opname is
+     ongeveer 9 GB).
+  2. `scripts\play-logged.ps1 -Exe C:\Games\CTA6-CL\game_scarlett_master.exe -More @{VICTORY_RECORD='C:\victory-capture'}`
+     (het NVIDIA-profiel zet de pool en de workers al aan).
+  3. De gebruiker loopt naar de vaste plek en staat stil; de sessie maakt dan het lege bestand
+     `C:\victory-capture\go` aan. De game staat ongeveer 5 seconden stil.
+  4. Klaar als het log `frame recorder: the frame is captured` zegt en er `frame.bin` in de map staat.
+     Daarna mag de game uit; volgens de README kan de eigen waakhond van de game hem na een opname in de
+     wereld beëindigen. De opname is dan al gemaakt.
+  5. Lees `notes.txt` in de opname: wat er niet opgenomen kon worden.
+- **Let op**: de opname houdt tijdelijk extra geheugen vast (1 GB of meer); doe het na K0.
+
+#### K2 — Afspelen en meten (zonder game)
+
+De sessie mag dit zelf doen: `victory replay` draait geen code van de game. De game moet uit staan.
+
+1. Basis: `target\diag\victory.exe replay C:\victory-capture --loops 5 --timing detailed`: de tijd van
+   het frame op de kaart, per lijst, en de duurste pipelines met hun namen.
+2. Experimenten, elk met `--compare` (onveranderd en met het experiment om en om):
+   - `--buffers vram`: alle buffers in het kaartgeheugen. Grote winst bevestigt het vermoeden.
+   - `--buffers vram --only-buffers min=1048576`: alleen buffers van 1 MB en meer; dat is wat K3 kan
+     bereiken binnen 8 GB.
+   - `--skip-hash-passes`: wat de vergelijkpasses van de laag op de kaart kosten.
+   - `--merge-barriers` en `--batch-clamps`: wat barrières en clamps kosten.
+   - `--awake` en `--pace 2`: of de kloksnelheid van de kaart meespeelt.
+3. Schrijf de uitkomsten als tabel in `out\PROBLEMEN.md` en vul K3 en K5 aan.
+- **Klaar als**: bekend is welk deel van de kaarttijd door buffers in het pc-geheugen komt, welk deel
+  door de eigen passes van de laag, en welke vijf pipelines het duurst zijn.
+
+#### K3 — Titelbuffers naar het kaartgeheugen
+
+- **Als K2 het bevestigt.** Runs, elk vergeleken met run 4 via `scripts\compare-runs.ps1`:
+  1. `VICTORY_CARD_BUFFERS_MIN_MB=1` (zoals op de 24 GB-kaart)
+  2. daarbovenop `VICTORY_CARD_BUFFERS_MB=1024`
+- **Meten**: ms/frame, kaart bezet, "on the GPU", de snapshots van de processor, kaartgeheugen en texturen
+  zonder plek (meer buffers op de kaart betekent minder plek voor texturen; daarom samen met K4).
+- **Code, daarna**: een eigen klasse voor kaarten tot 8 GB in `shadow.rs` `default_card_limits_mb`, met de
+  waarden die de runs opleveren.
+
+#### K4 — Ruimte maken op de kaart
+
+Zie B2: `VICTORY_CARD_ROOM_FOR_TARGETS_MB=1900` (render targets waren in run 4 1,4 GB, de reserve is
+3 GB), daarna `VICTORY_TEXTURE_ROOM_PERCENT=94`, daarna `VICTORY_LEVELS_ON_DEMAND=1`. Voeg ook D2 toe als
+texturen dan nog geen plek hebben.
+
+#### K5 — De duurste shaders
+
+Pas na K2. Wat bekend is over shaders die op NVIDIA meer kosten dan op AMD (**gelezen**, zie sectie 3 in
+dit plan): console-programma's voor golven van 64 die hier in twee helften van 32 draaien (met
+uitwisseling via groupshared en barrières), de algemene vorm van floats in plaats van de RDNA-vorm, en
+constant buffers die gekopieerd worden omdat patch 5 hier niet werkt (F4). Met `victory replay --dump
+<naam>` haal je de DXIL van een dure pipeline op, en met `--shaders <map>` en `--compare --shaders-b
+<map>` vergelijk je twee vertalingen zonder de game.
+
+#### K6 — De pool standaard aan op NVIDIA
+
+- Na nog één run die de winst van run 4 bevestigt: `VICTORY_SHARED_POOL` standaard aan als de kaart van
+  NVIDIA is (of voor alle kaarten, als de gebruiker een AMD-meting heeft), schakelaar `=0` om uit te zetten.
+- Voeg de blokken van de pool toe aan de geheugenregel (`copystat.rs`, naast "memory in blocks"), zodat te
+  zien is hoeveel geheugen ze vasthouden. In run 4 lag het privégeheugen ongeveer 1 GB hoger dan in run 3;
+  niet bekend hoeveel daarvan de pool is.
+
+### Volgorde
+
+K0 → K1 → K2 → (K3 en K4, afhankelijk van K2) → K5 → K6.
 
 ## 3. De werkpakketten
 
