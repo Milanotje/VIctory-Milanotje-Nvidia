@@ -448,6 +448,17 @@ DLSS (runs 38 to 41) it is**: it works 51 to 54 ms a frame and waits 0 to 7 ms f
 
 ### B4: Wave64 programs, and the mouth
 
+- **Run 43 (the volumetric light widened, B7)**: `5dc3b25986622949` and `6f225b641c5b0708` get their pipelines; they
+  are the volumetric light's two tiled programs, refused by the driver in the approximate form. **Four are left**:
+  `02384a60fda6f2d0`, `369cbe906ea72764`, `6b82bc7d22016cb5`, `926c46bab3b86bd6`.
+- **Translator 6 (after run 43)**: three of the four get a pipeline on this card (`victory translate --pipelines`;
+  not yet run in the game). `926c46ba` (`CS_TransmissionVolumetricsSubmerged`, the underwater light) and `369cbe90`
+  (the particles' `CS_Visibility`) are groups of 64 and widened like the tiled two (digest list). `02384a60`
+  (`CS_DefragHeap_ComputeRelocations`, groups of 128, two console waves) takes readmet3xt-lab's `4f49709` and `89cfae2`
+  from trustno1-coder: the two host waves of each console wave meet on their own through an LDS counter, and only
+  where LDS order counts (8 branches wave-wide; 11.9 ms of card time a frame before `89cfae2` on their RTX, to
+  watch). **Left**: `6b82bc7d` (`vfx_triangleClip:CS_CollectTriangles_Meshlets`, groups of 1024): its own LDS is the
+  host's whole 32 KiB, no room for the meetings' counters; it would need them in a buffer instead.
 - **Measured (every run)**: six compute pipelines refused (`E_INVALIDARG`): `02384a60fda6f2d0`
   (`CS_DefragHeap_ComputeRelocations`), `369cbe906ea72764`, `5dc3b25986622949`, `6b82bc7d22016cb5`,
   `6f225b641c5b0708`, `926c46bab3b86bd6`; three do not translate ("a lane mask exchanged where not every lane
@@ -571,6 +582,7 @@ Local times (UTC+1), the folder names under `out\runs\`. "World" is the median m
 | 41 | `2026-11-27_20-31-02` | DLSS | **78.0 ms**, p95 85.0 | third DLSS run |
 | 42 | `2026-11-27_20-40-21` | baseline | 93.0 ms, p95 98.6 | third baseline: DLSS 86.6 against 94.3 ms median; into the profile (A5) |
 | 43 | `2026-11-27_21-13-58` | the trustno1 merge (volumetrics widened, raw view clamp, slot heaps, probe filter), translator 5 | 74.6 ms, p95 81.1 (4,040 draws) | the squares on skin and hair gone (B7); haze while loading; the glass over Lucia (B8) |
+| 44 | `2026-11-27_21-57-03` | translator 6: three more compute pipelines (B4), only `6b82bc7d` refused | 85.6 ms, p95 90.4 (4,466 draws; 22:01:31 to 22:03:31); later samples 78.6 and 83.6 | the picture unchanged (the user); textures felt quicker: shown after waiting 4.0 s (5.7), memory-away waits 184 ms (765). The card's time per sample jumped 9 to 35 ms: whether `02384a60` costs time needs alternating runs |
 
 ---
 
@@ -623,6 +635,6 @@ scripts\compare-runs.ps1 out\runs\<run a> out\runs\<run b> -From1 <hh:mm:ss> -To
 | What | Count | WP |
 |---|---|---|
 | Compute programs that do not translate | 3 | B4 |
-| Compute pipelines the driver refuses | 6 | B4 |
+| Compute pipelines the driver refuses | 1 (6 before run 43; translator 6, offline) | B4 |
 | Pipelines through device methods `0x1c8` and `0x218` | thousands of calls | not planned (large; on every card) |
 | The ray-tracing structure builder (off) | 260 to 3,600 draws a frame | intended; B3 and B6 stand in |

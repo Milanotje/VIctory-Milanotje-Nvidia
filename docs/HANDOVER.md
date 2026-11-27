@@ -12,7 +12,7 @@ rewritten from scratch on 2026-11-27; its earlier history is in git (`git show 2
 - The game: `C:\Games\CTA6-CL\game_scarlett_master.exe` (`victory.toml` points there, git-ignored).
 - The PC: Ryzen 7 5800X, 32 GB RAM (pagefile 32-48 GB), RTX 3070 8 GB, driver 621.40, 1080p.
 - Build: `cargo build --locked --profile diag -p victory --features diagnostics` (about 1 minute,
-  `target\diag\victory.exe`; it fails while a run holds the exe). **Translator version 4** since this
+  `target\diag\victory.exe`; it fails while a run holds the exe). **Translator version 6** since this
   session: run `target\diag\victory.exe shaders` (3 minutes) before the next game run.
 - Beside the repository, read only: three other forks, `C:\Users\milan\Documents\kelvaroq`,
   `...\trustno1` (trustno1-coder/VIctory-NVIDIA) and `...\sley` (Spaghetih/victory-sley-fork); four
@@ -64,7 +64,7 @@ conflict marker; `32aceeb` needed helpers no tree here has): build and test afte
   (`-NoDlss` for a baseline). Three runs a side: **86.6 ms** median against 94.3, no textures let go, the hair
   much better. Streamline sees our presents through a swap chain proxy (no "presentCommon" error any more).
 - **The trustno1 merge (run 43)**: the volumetric light widened (the squares on skin and hair gone, B7), raw views
-  clamped, slot heaps kept apart, the violet probe filter; fullscreen and mouse capture as switches. Translator 5.
+  clamped, slot heaps kept apart, the violet probe filter; fullscreen and mouse capture as switches. Translator 5; translator 6 gives three of the four refused compute pipelines theirs (plan B4).
 - **Left in the picture**: the window's glass laid over Lucia in front of it (plan B8), the phone's screen (B1).
 
 ## What to do next
