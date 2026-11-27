@@ -108,9 +108,8 @@ each new kind of warning, the state every two minutes and the summary at the end
 
 ### Next three steps
 
-1. **Run 20 (F6)**: `VICTORY_PLACED_ORDER=1`, standing still; against run `2026-11-27_02-44-04`:
-   `scripts\play-logged.ps1 -Exe C:\Games\CTA6-CL\game_scarlett_master.exe -More @{VICTORY_PLACED_ORDER='1'}`.
-   (Run 19 was done as `2026-11-27_02-44-04`: `VICTORY_TEXTURE_LOOK_MS=500`, now in the profile.)
+1. **Run 20 (F6) done** (`2026-11-27_10-08-15`): the fill wait halves, the frame stays within the spread and
+   the cutscene's texture glitches get worse; `VICTORY_PLACED_ORDER` stays off (F6, "Result").
 2. **V1**: pictures every 15 frames through the opening cutscene, to find the frames with the phone and
    the window (V1, "Next"), then `VICTORY_DUMP_TARGETS=1` on those frames. Not in a timing run.
 3. **K6** (the profile's settings as defaults for cards up to 8 GB) and **L1** (sharp loading screens);
@@ -144,6 +143,8 @@ frame lines with 500 draws or more and `being made 0`, standing still unless sai
 | 16 | `2026-11-27_02-15-03` | `VICTORY_SUBMIT_FRAMES=2` (P1) | **99.9 ms**, p95 106 standing still | the title no longer waits at present (38 to 0 ms), but the frame is the same: no gain |
 | 15 | `2026-11-27_02-08-12` | `VICTORY_TEXTURE_LOOK_MS=500` (T1) | **96.9 ms**, p95 103 standing still; whole run 100.8, p95 169 | memory noticed 23% sooner, but textures still about 19 s late: the looks were not the main cause |
 | 14 | `2026-11-27_01-53-37` | started without `VICTORY_BLOCK_TWIN` by mistake; closed after 66 s | - | - |
+| 20 | `2026-11-27_10-08-15` | `VICTORY_PLACED_ORDER=1` (F6) | **95.5 ms**, p95 111 standing still (10:11:15 to 10:13:15) against 101.2, p95 113 in run `02-44-04` at the same time after its start | the fill wait halves (52 to 23 ms a frame), the submit thread waits 54 to 32 ms, but the frame is within the spread (the card is 97% busy); the user saw **more texture glitches in the opening cutscene**: not into the profile |
+| 21 | `2026-11-27_10-17-43` | `-CaptureWorld`, `VICTORY_CAPTURE_WORLD_ALSO` every 3rd world frame to +150, then every 15th (V1) | not timed (1.2 fps while capturing) | first world frame 1581; window close-up +15 to +33 (glass dark behind the mesh), phone +87 to +93 (cracked, screen dark), a face of coloured blocks +111 to +120, +132, +176 to +195 (T1 or a texture's memory; the user saw it in some earlier runs, not in run 20) |
 | 14b | `2026-11-27_01-54-55` | `VICTORY_BLOCK_TWIN=1` with V1's diagnostics; the user watched the opening cutscene | 120.8 ms over the whole run; **100 ms** standing still (00:57:34 to 00:58:42 UTC) | the V1 hypothesis is wrong (the warnings were null shader views); the cutscene ran at 200 to 1550 ms a frame while loading, textures 16 to 18 s late on average (T1) |
 
 ---
@@ -154,7 +155,7 @@ Cost: a rough guess of the session's work plus the runs the user must do.
 
 | # | ID | Work package | Why now | Cost | Depends on |
 |---|---|---|---|---|---|
-| 0 | **F6** | The submit thread waits 40 to 80 ms a frame for one 240-byte fill at `0x992738280` | the frame's critical path; same cause Kelvaroq fixed | 1 run with `VICTORY_PLACED_ORDER=1`, no code | - |
+| 0 | **F6** | The submit thread waits 40 to 80 ms a frame for one 240-byte fill at `0x992738280` | run 20: halves the wait, no frame gain while the card is 97% busy, more glitches; later, after K3/K5/K6 | a `cut_for` log line, then Kelvaroq's way | K3, K5, K6 |
 | 1 | **T1** | Textures that wait for their memory: 4 s on average (3.4 s streaming, 1.4 s of it noticing) | what the user sees most (late textures, black start) | medium code, 1 or 2 runs | - |
 | 2 | **V1** | Black glass and phone: prove which texture is black (the BC hypothesis was wrong) | visible | 2 runs with captures | - |
 | 3 | **K6** | The profile's settings on by default for small cards, pool blocks in the memory line | no switches needed for other users of this fork | small code, 1 run | - |
@@ -220,6 +221,17 @@ Cost: a rough guess of the session's work plus the runs the user must do.
   Compare with run `2026-11-27_02-44-04` (the profile with `VICTORY_TEXTURE_LOOK_MS=500`): the blame line's
   fill wait, "steps done on the card", the submit thread's work and wait, ms/frame and p95; and the
   picture (a wrong order would show as flicker or wrong constants).
+- **Result (run 20, `2026-11-27_10-08-15`)**: standing still 10:11:15 to 10:13:15 against run 02-44-04 at the
+  same time after its start (02:47:05 to 02:49:05; that run has no noted stand-still). The wait for the fill at
+  `0x992738280` drops from 52.0 to **23.1 ms a frame** (115 and 138 lines), but does not go: the blame line
+  still ends in `BEHIND_PLACED`, so `cut_for` cuts only part of the submissions (it cannot when the reader is in
+  the copy's own list, when a submission has one list, or on the direct `execute` path; it logs nothing when it
+  does not cut). Submit thread works 92 to 79 ms and waits on the card 54 to 32 ms; title waits at present 46 to
+  30 ms. The frame: **95.5 ms** against 101.2, p95 111 against 113: within the 94 to 112 ms spread, because the
+  card (96 to 97% busy) sets it. The user saw **more texture glitches in the opening cutscene** than without the
+  switch (there were some before). **Not into the profile.** F6 is not the frame's limit while the card is
+  this busy; it comes back once K3/K5/K6 free the card. If it does: first a line in `cut_for` saying why it
+  did not cut, then Kelvaroq's way (constants read on the card in queue order) rather than reordering.
 
 ### Other points of the independent review (2026-11-27)
 
@@ -340,6 +352,96 @@ Cost: a rough guess of the session's work plus the runs the user must do.
      saves every texture those frames render to or write, and `frame-<n>-ops.txt` says which pass wrote
      which target. Find the target that should hold the phone's screen and see whether it is empty, or
      whether it is filled and the read of it is wrong.
+  - **Step 1 done as run 21** (`2026-11-27_10-17-43`, first world frame 1581): the window close-up is world
+    frames +15 to +33 (frames 1596 to 1614), the phone +87 to +93 (1668 to 1674). For step 2 the list
+    `VICTORY_CAPTURE_WORLD_ALSO=18,27,87,90,93,114,117` (the last two: the face of coloured blocks).
+  - **Step 2 as run 22** (`2026-11-27_10-22-29`, first world frame 1442): dumping about 250 targets a frame
+    stalls the title (0.5 fps), so the cutscene's shots fall on other frame numbers than in run 21; the window
+    close-up was dumped only as +6 (frame 1448, 39 targets), the phone close-up (1498 to 1506) not at all.
+    **Frame 1448: the room behind the window is drawn.** The 1280x720 targets 00 (format 27, colour), 01 and 05
+    (normals, format 28) and 46 (format 41, depth) show Lucia standing in her cell, facing the camera; the
+    presented picture shows dark glass behind the mesh. So the interior is not missing from the scene: it is lost
+    after the geometry pass, in lighting or where the glass is drawn over it. Only one operation of that frame was
+    dropped (a refused compute pipeline, `369cbe906ea72764`). The waitress's broken face was dumped as frame 1532.
+  - **Frame 1448's record is cut short**: `frame-1448-ops.txt` has 1,153 operations (frames 1444, 1460, 1469 and
+    1532: 2,800 to 7,000), all of the geometry pass, and not one names a 1920x1080 target (the others: 17 to 23
+    lines). The lighting and the passes behind it went to the next frame's record, which was not kept; the pass
+    cannot be found in this run.
+  - **Next (run 23)**: the same with `VICTORY_CAPTURE_WORLD_ALSO='7,8,9,10,12'`, so a whole frame of the window
+    close-up is kept; in it, follow the colour target `1280x720 f27` to the pass that reads it (`Srv ... of
+    <resource>` in the ops) and on to the 1920x1080 targets, and see in which of their dumps the room disappears.
+    (Absolute numbers through `VICTORY_CAPTURE_FRAMES` do not work here: the menus make the world's first frame
+    differ by run, 1581 and 1442.)
+  - **Run 23** (`2026-11-27_10-27-53`, first world frame 1613): frames 1620 and 1621 are whole window close-ups
+    (13,363 and 6,499 operations). **The room goes black in the lighting.** The geometry targets hold the cell
+    and Lucia (colour `0x1149de308e0` 1280x720 f27, normals, depth); the first lit target, `0x113f99d6b90`
+    1280x720 f10 (written by about 40 light-volume draws, operations 38 to 459, that read the colour target),
+    is already black inside the room, and so are the 1920x1080 f10 targets after it and the picture. The frame
+    dropped 1,937 stages of the ray-tracing structure builder (off) and six compute programs (three refused by
+    the driver, three "lane mask" programs of 507 groups, operations 3506 to 3511, among the compute work after
+    the lighting).
+  - **Reading**: `ambient.rs` says it: with the builder off, the title's rays find nothing and its screen probes
+    leave "nothing indoors (walls are black where no lamp or sun reaches)". The profile's stand-in
+    (`VICTORY_AMBIENT=0.8`, which ran in this run) estimates the light from what the visible surfaces send out;
+    behind a window that is the unlit room itself, so the estimate stays near black. V1's window is then the
+    no-ray-tracing case, not a missing pass. (The phone's screen was not captured whole; not yet known.)
+  - **Run 24** (`2026-11-27_10-31-55`, first world frame 1231): the profile with `VICTORY_AMBIENT='constant:0.3'`,
+    pictures only. **The window close-up (1246 to 1279) looks the same**: dark behind the mesh, a lighter band
+    over a horizontal edge. So the stand-in's estimate is not the cause. The reading above is too quick: target
+    `0x113f99d6b90` is the lamps' direct light, which is black indoors in any case; the indirect light and the glass
+    come later. The glass's band and edge look like a reflection (sky over ground), so the glass may show a
+    reflection where it should let the room through: without rays its reflections come from somewhere else.
+  - **The glass's candidates (run 23, frame 1620)**: the 1920x1080 targets get only full-screen work; the scene
+    is lit and finished at 720p on `0x113f99d6b90`, and after the compute programs that write it as unordered
+    access (operations 3559 to 4071: where the indirect light can be added) the transparent draws come: pixel
+    programs `e070816c3b889df0` (12 indirect draws, 4919 to 5016; read the colour, normal and depth targets and
+    two 1x1 textures), `c94c4c7b5775cc2b` (5038, 144 indices x 13, stencil; reads a 1024x1024 format-83 map, a
+    512x512 format-54 map and the same two 1x1 textures) and `91ab4f26e3c6f348` (5067). The dumps hold the end
+    of the frame only, so which of them draws the window cannot be seen in them.
+  - **Next (run 25)**: `VICTORY_SKIP_PIPELINES='e070816c3b889df0,c94c4c7b5775cc2b,91ab4f26e3c6f348'` with pictures
+    of the window close-up (`-CaptureWorld`, `VICTORY_CAPTURE_WORLD_ALSO='9,15,21,27'`): if the room shows
+    through, the glass is among them (then halve the list). If it stays dark, the room's light is what is missing.
+    Ray tracing on (`VICTORY_BVH_BUILDER=1`) as the reference only with the user's go-ahead (8 GB card, at its
+    budget).
+  - **Run 25** (`2026-11-27_10-38-48`, first world frame 3574): with those three skipped the window close-up
+    (3583 to 3606) is unchanged, mesh and dirt included: the glass is none of them. The user found the shot in a
+    video of the game: Lucia stands lit behind the mesh, the room around her darker but visible.
+  - **Next (run 26)**: skip the other nine pixel programs that draw onto `0x113f99d6b90` (operations 3019 to
+    3785): `c720c39d47924869,ef8d349e75ba18d5,1af4a50c7fb40c97,3ded230430ee2590,dc8af7c2fbf4bfa7,456f02b52910aabc,3ae25b11290cadde,758649b5598455c8,d7b97830ede61511`;
+    if the glass goes, halve the list.
+  - **Run 26** (`2026-11-27_10-42-39`, first world frame 2713): with those nine skipped **the glass is gone and the
+    room shows, lit**: Lucia in her cell, posters, books, the lamp-lit wall (frame 2737), as in the video. So the
+    room's light is right; the glass is drawn opaque over it, and it is one of these nine. (In run 25, skipping
+    `e070816c3b889df0` made Lucia black everywhere: that program lights characters, not the glass.)
+  - **The likeliest of the nine (run 23, frame 1620)**: `c720c39d47924869` (mesh `43c92378a1d4222d`, operations
+    3019 and 3022, full-screen scissor) reads `0x1149dede4a0`, a 1280x720 format-26 texture with levels, which is
+    **black** in every dump (frames 1615 to 1643). That texture is only ever written by a closed chain of three
+    compute programs, `3d002bca51069e01` (writes it from the 640x360 `0x1149dee0420`), `f753697c1c03772b` (back to
+    640x360) and `559fb027c6d5b1db` (writes it from depth `0x1149dedfc40`, a 1280x720 format-34 target and the
+    640x360 `0x113f99d7290`), level by level (80x45 down to 5x3 groups): a blur or denoise chain that takes nothing
+    of the lit scene in this frame. With the ray-tracing builder off, a chain that filters traced reflections would
+    have nothing to filter: the glass would show a black reflection layer. (Not yet proved; the name of the
+    programs is not in the log.)
+  - **Run 27** (`2026-11-27_10-46-15`, first world frame 1240), `VICTORY_SKIP_PIPELINES=c720c39d47924869` alone:
+    **the window is right** (frame 1264): Lucia lit in her cell behind the mesh, posters, books, the shadow on the
+    wall, as in the video. The black over the room is that one program's layer; the mesh and the dirt are drawn
+    by others.
+  - **What is open**: (1) skipping works only in the diagnostics build (`VICTORY_SKIP_PIPELINES`, `pipeline.rs`
+    `skipped_shader`) and by hash; what else the program draws (other glass, water) is not known, so watch the
+    rest of the opening with it skipped; (2) the fix proper: give the program what it reads in place of the
+    black chain (`0x1149dede4a0`), or drop it only while the ray-tracing builder is off (`pipeline.rs`
+    `builder_runs`); (3) the phone: run 27 went on to it (frames 1312 to 1336) and its cracked screen is still dark
+    with only a small light mark at the bottom, so it is not this program (or the screen is meant to be off: to be
+    checked against the video). The rest of the opening up to the diner (frames 1280 to 1544) showed nothing
+    missing, and the waitress's face was whole in this run.
+  - **The phone, against a video of the game (the user, 2026-11-27)**: the screen shows an app ("rydeme", "DRIVER
+    ACCOUNT SUSPENDED", pink and white on dark blue), the phone itself is **white**, and the table is covered in
+    yellow and blue menus with food pictures. Ours: the phone dark all over, the screen dark blue with one light
+    mark, and the table a pale flowered cloth. So more than the screen differs: the phone's and the table's
+    materials too, which points at textures that are late or wrong (T1) as much as at a screen drawn into a
+    texture. Next: dump the targets on the phone close-up (with dumps the shot falls around world frames +56 to
+    +64, run 22) and look for a portrait-shaped target holding the app; and look in the picture of a later frame
+    of the same shot whether the table's menus arrive.
 - **Built for run 14 (2026-11-27)**, all behind `VICTORY_BLOCK_TWIN=1` (kept: they cost nothing when off):
   - `blocktwin::seen` logs lines `block twin: a view of a block-compressed placed texture <place>` with
     all 16 description words and the address, counted apart with and without an address (the first 12 of

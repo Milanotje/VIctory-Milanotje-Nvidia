@@ -63,10 +63,10 @@ double-quoted PowerShell strings a backtick escapes the next character, so Markd
 
 ## What to do next, in order
 
-1. **Run 20, F6**: the submitting thread waits 40-80 ms every frame for one 240-byte fill at
-   `0x992738280`. The layer has `VICTORY_PLACED_ORDER=1` for exactly this case (off, never run).
-   `-More @{VICTORY_PLACED_ORDER='1'}`, standing still; compare with run `2026-11-27_02-44-04`; look at
-   the "waited for flights" line, ms/frame, p95, and the picture.
+1. **Run 20, F6: done** (`2026-11-27_10-08-15`). `VICTORY_PLACED_ORDER=1` halves the submit thread's
+   wait for the fill at `0x992738280` (52 to 23 ms a frame), but the frame stays within the spread
+   (95.5 ms; the card is 97% busy) and the cutscene's texture glitches get worse. Stays off; F6 waits
+   until the card has room (plan, F6 "Result").
 2. **V1**: pictures every 15 frames through the opening cutscene (plan, V1 "Next"), then
    `VICTORY_DUMP_TARGETS=1` on the frames with the phone.
 3. **K6**: the profile's settings as defaults in code for cards up to 8 GB. **L1**: the texture cap
