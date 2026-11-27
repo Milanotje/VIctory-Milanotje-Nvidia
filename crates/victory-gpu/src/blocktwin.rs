@@ -59,6 +59,63 @@ pub(crate) fn block_format(format: u32) -> Option<DXGI_FORMAT> {
     }
 }
 
+/// Whether a placed resource description is a texture in a block-compressed
+/// format.
+pub(crate) fn is_block_texture(resource: &[u32; 14]) -> bool {
+    const BUFFER: u32 = 1;
+    resource[0] != BUFFER && block_format(resource[8]).is_some()
+}
+
+/// The level an unordered view of a placed texture writes. In run 12 the
+/// title's views of block-compressed textures (method 0x238) had the shape of
+/// a shader resource view: the component mapping (`0x1688`) in word 2, the
+/// first level in word 4 and the number of levels in word 5. A view in the
+/// shape of a D3D12 unordered access view has its level in word 2.
+pub(crate) fn view_level(words: &[u32; 10]) -> u32 {
+    const DEFAULT_MAPPING: u32 = 0x1688;
+    if words[2] == DEFAULT_MAPPING { words[4] } else { words[2] }
+}
+
+/// Where views of block-compressed textures the title placed show up.
+#[derive(Clone, Copy)]
+pub(crate) enum Seen {
+    /// Made by the title (device method 0x238).
+    Made = 0,
+    /// Read back from a record in the title's heap (renderer port 2).
+    Record = 1,
+    /// Bound as unordered access for a draw or dispatch.
+    Bound = 2,
+}
+
+/// Counts and logs where unordered views of block-compressed placed textures
+/// show up, with `VICTORY_BLOCK_TWIN=1` (diagnostics for V1 in
+/// docs/PLAN-NVIDIA.md: in run 12 every such view had address 0, and no twin
+/// was made). Per place, views with an address and without one are counted
+/// apart; the first 12 of each are said with all their words, then every
+/// power of two. `detail` adds the handle or the caller.
+pub(crate) fn seen(place: Seen, resource: &[u32; 14], desc: &[u32; 16], detail: impl FnOnce() -> String) {
+    static COUNT: [[AtomicU64; 2]; 3] = [const { [const { AtomicU64::new(0) }; 2] }; 3];
+    if !on() || !is_block_texture(resource) {
+        return;
+    }
+    let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
+    let has = usize::from(address != 0);
+    let n = COUNT[place as usize][has].fetch_add(1, Relaxed) + 1;
+    if n <= 12 || n.is_power_of_two() {
+        let place = match place {
+            Seen::Made => "made by the title (0x238)",
+            Seen::Record => "read from a heap record",
+            Seen::Bound => "bound as unordered access",
+        };
+        tracing::info!(
+            address = format_args!("{address:#x}"),
+            n,
+            "block twin: a view of a block-compressed placed texture {place}: resource {resource:?}, view {desc:?} {}",
+            detail()
+        );
+    }
+}
+
 /// How many of the levels of a `width` x `height` texture with `levels`
 /// levels are whole blocks (both sides 4 or more, from level 0 on).
 pub(crate) fn block_levels(width: u64, height: u32, levels: u32) -> u32 {
@@ -273,6 +330,20 @@ mod tests {
         assert_eq!(block_levels(512, 256, 10), 7);
         assert_eq!(block_levels(4, 4, 3), 1);
         assert_eq!(block_levels(2, 2, 2), 0);
+    }
+
+    #[test]
+    fn the_level_of_views_in_either_shape() {
+        // As the title made them in run 12: a shader resource view's shape.
+        assert_eq!(view_level(&[71, 4, 0x1688, 0, 0, 15, 0, 0, 0, 0]), 0);
+        assert_eq!(view_level(&[72, 4, 0x1688, 0, 3, 15, 0, 0, 0, 0]), 3);
+        // A D3D12 unordered access view: the level in word 2.
+        assert_eq!(view_level(&[71, 4, 2, 0, 0, 0, 0, 0, 0, 0]), 2);
+        // A placed BC7 texture, a BC1 one, a buffer, and an uncompressed texture.
+        assert!(is_block_texture(&[3, 9, 0, 0, 512, 0, 512, 0x8_0001, 98, 1, 0, 261, 0x30_0000, 0]));
+        assert!(is_block_texture(&[3, 9, 0, 0, 32, 0, 128, 0x4_0001, 71, 1, 0, 261, 0x30_0000, 0]));
+        assert!(!is_block_texture(&[1, 0, 0, 0, 4096, 0, 1, 0x1_0001, 71, 1, 0, 1, 0, 0]));
+        assert!(!is_block_texture(&[3, 0, 0, 0, 64, 0, 64, 0x1_0001, 28, 1, 0, 261, 0, 0]));
     }
 
     fn buffer(device: &ID3D12Device, kind: D3D12_HEAP_TYPE, bytes: u64, state: D3D12_RESOURCE_STATES) -> ID3D12Resource {

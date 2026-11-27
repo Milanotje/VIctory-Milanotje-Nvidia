@@ -92,6 +92,16 @@ function Measure-Run([string]$run, [string]$from, [string]$to) {
             $waits.mapped += [pscustomobject]@{ at = [datetime]::Parse($Matches[1], $inv); n = [double]$Matches[2]; ms = [double]::Parse($Matches[3], $inv) }
         }
     }
+    # How late textures are shown (crate::texlate; totals since the start): count and mean over the window,
+    # from the first and the last line in it.
+    $shown = @()
+    foreach ($l in $lines) {
+        if ($l -match '^(\S+)Z .*textures shown, since the start.*?memory there: (\d+), mean (\d+) ms.*?after waiting for memory: (\d+), mean (\d+) ms.*?last look that found the memory away to the upload: (\d+), mean (\d+) ms') {
+            $shown += [pscustomobject]@{ ready = [double]$Matches[2]; ready_ms = [double]$Matches[3]; waited = [double]$Matches[4]; waited_ms = [double]$Matches[5]; noticed = [double]$Matches[6]; noticed_ms = [double]$Matches[7] }
+        }
+    }
+    $window = { param($n, $mean) if ($shown.Count -eq 0) { return $null }; $a = $shown[0]; $b = $shown[-1]
+        if ($shown.Count -ge 2 -and $b.$n -gt $a.$n) { ($b.$n * $b.$mean - $a.$n * $a.$mean) / ($b.$n - $a.$n) } elseif ($b.$n -gt 0) { $b.$mean } }
     $rate = { param($rows, $field, $per) if ($rows.Count -lt 2) { return $null }; $a = $rows[0]; $b = $rows[-1]; $s = ($b.at - $a.at).TotalSeconds; if ($s -le 0) { return $null }; ($b.$field - $a.$field) / $s * $per }
     $stats = Import-Csv (Join-Path $run 'stats.csv') -ErrorAction SilentlyContinue
     if ($from -or $to) { $stats = $stats | Where-Object { (-not $from -or $_.time -ge $from) -and (-not $to -or $_.time -le $to) } }
@@ -125,6 +135,9 @@ function Measure-Run([string]$run, [string]$from, [string]$to) {
         'textures let go/min'              = & $rate $tex 'letgo' 60
         'textures made again/min'          = & $rate $tex 'again' 60
         'passes without room/min'          = & $rate $tex 'noroom' 60
+        'texture shown, memory there, ms'  = & $window 'ready' 'ready_ms'
+        'texture shown after waiting, ms'  = & $window 'waited' 'waited_ms'
+        'memory noticed late by, ms'       = & $window 'noticed' 'noticed_ms'
         'private GB (median)'              = Get-Median (& $col 'private_gb')
         'commit used GB (median)'          = Get-Median (& $col 'commit_used_gb')
         'RAM free GB (median)'             = Get-Median (& $col 'ram_free_gb')

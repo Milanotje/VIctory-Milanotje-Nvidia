@@ -1223,6 +1223,12 @@ impl Views {
         desc[..10].copy_from_slice(&rest[..10]);
         (desc[10], desc[11]) = (address as u32, (address >> 32) as u32);
         desc[12..].copy_from_slice(&rest[10..]);
+        #[cfg(windows)]
+        if unordered {
+            crate::blocktwin::seen(crate::blocktwin::Seen::Record, &resource, &desc, || {
+                format!("record={i} generation={generation}")
+            });
+        }
         Some(View::Placed(unordered, resource, desc))
     }
 
@@ -1585,6 +1591,13 @@ pub(crate) extern "system" fn create_placed_uav(
     handle: u64,
 ) {
     if let (Some(resource), Some(desc)) = (words(resource), words(desc)) {
+        #[cfg(windows)]
+        if crate::blocktwin::on() && crate::blocktwin::is_block_texture(&resource) {
+            let caller = crate::object::caller();
+            crate::blocktwin::seen(crate::blocktwin::Seen::Made, &resource, &desc, || {
+                format!("handle={handle:#x} caller={caller}")
+            });
+        }
         record(handle, View::Placed(true, resource, desc));
     }
 }

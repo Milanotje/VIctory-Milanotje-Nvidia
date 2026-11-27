@@ -92,26 +92,28 @@ each new kind of warning, the state every two minutes and the summary at the end
   NVIDIA profile (runs 11 to 11e). Run 3, before any of this work: 249 ms.
 - **The frame** (run 11e, medians): about 42 ms preparing on the processor, 31 ms on the GPU, 31 ms copying
   back; the card is 96 to 97% busy, card memory about 7.3 GB of a 7.1 GB budget.
-- **After the upstream merge** (run 12): 126 ms, with 50 ms on the GPU. One run; S1 checks it.
+- **After the upstream merge**: run 12 took 126 ms, but run 13 with the same build took 101.6 ms, within the
+  spread (S1, closed).
 
 ### What the user sees that is wrong
 
 | What | WP | State |
 |---|---|---|
-| The phone's screen and the window in the opening cutscene are black | V1 | the fix exists but does not act yet |
+| Many textures arrive far too late, worst in the opening cutscene | T1 | measured: textures that wait for their memory take 16 to 18 s on average |
+| The phone's screen and the window in the opening cutscene are black | V1 | cause unknown again (run 14b): find the black texture with captures |
 | Loading screens are low resolution | L1 | cause known (`VICTORY_TEXTURE_MAX=512`) |
 | Lucia's mouth does not move in cutscenes | M1 | guess: a dropped compute shader |
-| After loading, the world is black or half there for a long time | T1 | partly better since run 11 |
-| Low frame rate (about 10 fps) | S1, K3, K5, K6, F3 | the card is the limit |
+| The opening cutscene runs at 1 to 5 fps while it loads | T1 | the title loads; "0.0 on the GPU" in those frames |
+| Low frame rate (about 10 fps) | K3, K5, K6, F3 | the card is the limit |
 
 ### Next three steps
 
-1. **Run 13 (S1)**: no code change, no extra switches:
-   `scripts\play-logged.ps1 -Exe C:\Games\CTA6-CL\game_scarlett_master.exe`. Stand still at the usual
-   place for two minutes; compare with runs 11e and 12.
-2. **V1, find the address**: diagnostic logging and the level fix (V1, "Next"), then a run in which the
-   user watches the opening cutscene.
-3. **K6** (the profile on by default for cards up to 8 GB) and **L1** (sharp loading screens).
+1. **Run 15 (T1)**: `VICTORY_TEXTURE_LOOK_MS=500`, the user watches the opening cutscene and stands still
+   (T1, step 0b):
+   `scripts\play-logged.ps1 -Exe C:\Games\CTA6-CL\game_scarlett_master.exe -More @{VICTORY_TEXTURE_LOOK_MS='500'}`
+2. **Run 16 (V1)**: pictures every 15 frames through the opening cutscene, to find the frames with the
+   phone and the window (V1, "Next"). Not in the same run as 15: the pictures cost frame time.
+3. **K6** and **L1**.
 
 ---
 
@@ -134,7 +136,12 @@ frame lines with 500 draws or more and `being made 0`, standing still unless sai
 | 10 | `2026-11-26_22-56-57` | `VICTORY_TEXTURE_ROOM_PERCENT=80` | 100 ms | **worse**: room and characters black; do not use |
 | 11 | `2026-11-26_23-03-27` | `VICTORY_TEXTURE_MAX=512` | **97 ms**, p95 104 | textures load, none let go; loading screens blurry (L1) |
 | 11b to 11e | `23-28-17`, `23-38-29`, `00-23-33`, `00-28-15` | the same as run 11 (to look at the cutscene) | 108, 112, -, **93.7 ms** | the spread with unchanged settings: **94 to 112 ms**; phone black, mouth still (M1) |
-| 12 | `2026-11-27_01-27-42` | after the upstream merge (shader cache rebuilt); `VICTORY_BLOCK_TWIN=1` | **125.8 ms**, p95 226 (21 lines) | **slower** (S1); the block twin never acted (V1) |
+| 12 | `2026-11-27_01-27-42` | after the upstream merge (shader cache rebuilt); `VICTORY_BLOCK_TWIN=1` | **125.8 ms**, p95 226 (21 lines) | slower, but see run 13 (S1); the block twin never acted (V1) |
+| 13 | `2026-11-27_01-42-37` | nothing (the profile alone, after the merge) | **101.6 ms**, p95 126 (01:44:55 to 01:47:00) | within the spread: the merge costs nothing measurable; run 12 was the new pipelines or the spread (S1 closed) |
+| 16 | `2026-11-27_02-15-03` | `VICTORY_SUBMIT_FRAMES=2` (P1) | **99.9 ms**, p95 106 standing still | the title no longer waits at present (38 to 0 ms), but the frame is the same: no gain |
+| 15 | `2026-11-27_02-08-12` | `VICTORY_TEXTURE_LOOK_MS=500` (T1) | **96.9 ms**, p95 103 standing still; whole run 100.8, p95 169 | memory noticed 23% sooner, but textures still about 19 s late: the looks were not the main cause |
+| 14 | `2026-11-27_01-53-37` | started without `VICTORY_BLOCK_TWIN` by mistake; closed after 66 s | - | - |
+| 14b | `2026-11-27_01-54-55` | `VICTORY_BLOCK_TWIN=1` with V1's diagnostics; the user watched the opening cutscene | 120.8 ms over the whole run; **100 ms** standing still (00:57:34 to 00:58:42 UTC) | the V1 hypothesis is wrong (the warnings were null shader views); the cutscene ran at 200 to 1550 ms a frame while loading, textures 16 to 18 s late on average (T1) |
 
 ---
 
@@ -144,35 +151,38 @@ Cost: a rough guess of the session's work plus the runs the user must do.
 
 | # | ID | Work package | Why now | Cost | Depends on |
 |---|---|---|---|---|---|
-| 1 | **S1** | The slowdown after the upstream merge | every timing after it depends on it | 1 run; maybe 2 builds and 2 runs | - |
-| 2 | **V1** | Black glass and phone: find the views' address | what the user sees most | small code, 1 or 2 runs | - |
-| 3 | **K6** | The profile's settings on by default for small cards, pool blocks in the memory line | no switches needed for other users of this fork | small code, 1 run | S1 |
+| 1 | **T1** | Textures that wait for their memory: 16 to 18 s on average | what the user sees most (late textures, black start) | medium code, 1 or 2 runs | - |
+| 2 | **V1** | Black glass and phone: prove which texture is black (the BC hypothesis was wrong) | visible | 2 runs with captures | - |
+| 3 | **K6** | The profile's settings on by default for small cards, pool blocks in the memory line | no switches needed for other users of this fork | small code, 1 run | - |
 | 4 | **L1** | Sharp loading screens with the texture limit | visible, cause known | small to medium code, 1 run | - |
-| 5 | **T1** | The black start: the texture queue while loading | visible | medium code, 1 or 2 runs | - |
-| 6 | **K3** | Step 2: `VICTORY_CARD_BUFFERS_MB`, then a class for 8 GB cards in code | the card is the limit | 1 or 2 runs, small code | K6 |
-| 7 | **G2** | The seven refused compute pipelines | possibly M1, correctness | medium, no run to find the cause | - |
-| 8 | **G1** | The three shaders for waves of 64 | possibly M1, correctness | large (translator; cold cache) | - |
-| 9 | **M1** | Lucia's mouth | visible | after G1 and G2 | G1, G2 |
-| 10 | **K2** | Why the replay resets the driver | unlocks K5 and cheap measuring | medium; each attempt a driver reset | user's permission |
-| 11 | **K5** | The most expensive shaders | the card is the limit | large | K2 |
-| 12 | **F3** | The heap pass (24 ms a frame) | processor time | medium | F2 |
-| 13 | **F2** | Patch 2: what is really missed | feeds F3 | medium | - |
-| 14 | **D1** | Render target reserve that follows use | small cards in general | small | K6 |
-| 15 | **E1** | Memory policy for 32 GB | windows let go and made again | medium | - |
-| 16 | **A3** | Profile run: what threads wait on | less urgent since F1 | 1 run, a helper | - |
-| 17 | **F4** | Patch 5 on a heap of 1,000,000 | constant buffer copies | large (translator) | G1 |
-| 18 | **G3** | Device methods `0x1c8` and `0x218` | missing pipelines on every card | large; talk to the user | - |
-| 19 | **G4** | Small correctness warnings | tidiness | small each | - |
-| 20 | **B3** | Thread counts | only if A3 shows locks | runs | A3 |
-| 21 | **C2** | `victory warm` into the layer's own library | low since C1 | medium | - |
-| 22 | **H1** | PS4 and PS5 controllers without DS4Windows | convenience | medium | - |
+| 5 | **K3** | Step 2: `VICTORY_CARD_BUFFERS_MB`, then a class for 8 GB cards in code | the card is the limit | 1 or 2 runs, small code | K6 |
+| 6 | **G2** | The seven refused compute pipelines | possibly M1, correctness | medium, no run to find the cause | - |
+| 7 | **G1** | The three shaders for waves of 64 | possibly M1, correctness | large (translator; cold cache) | - |
+| 8 | **M1** | Lucia's mouth | visible | after G1 and G2 | G1, G2 |
+| 9 | **K2** | Why the replay resets the driver | unlocks K5 and cheap measuring | medium; each attempt a driver reset | user's permission |
+| 10 | **K5** | The most expensive shaders | the card is the limit | large | K2 |
+| 11 | **F3** | The heap pass (24 ms a frame) | processor time | medium | F2 |
+| 12 | **F2** | Patch 2: what is really missed | feeds F3 | medium | - |
+| 13 | **D1** | Render target reserve that follows use | small cards in general | small | K6 |
+| 14 | **E1** | Memory policy for 32 GB | windows let go and made again | medium | - |
+| 15 | **A3** | Profile run: what threads wait on | less urgent since F1 | 1 run, a helper | - |
+| 16 | **F4** | Patch 5 on a heap of 1,000,000 | constant buffer copies | large (translator) | G1 |
+| 17 | **G3** | Device methods `0x1c8` and `0x218` | missing pipelines on every card | large; talk to the user | - |
+| 18 | **G4** | Small correctness warnings | tidiness | small each | - |
+| 19 | **B3** | Thread counts | only if A3 shows locks | runs | A3 |
+| 20 | **C2** | `victory warm` into the layer's own library | low since C1 | medium | - |
+| 21 | **H1** | PS4 and PS5 controllers without DS4Windows | convenience | medium | - |
 
 ---
 
 ## 4. Open work packages
 
-### S1: The slowdown after the upstream merge
+### S1: The slowdown after the upstream merge (closed)
 
+- **Result (run 13)**: the same build and profile without `VICTORY_BLOCK_TWIN`, standing still 01:44:55 to
+  01:47:00: **101.6 ms**, p95 126, "on the GPU" 35.8 ms; within the 94 to 112 ms spread. The merge costs
+  nothing measurable; run 12 was the newly made pipelines or the spread. The rest below is kept for the
+  record.
 - **Measured (run 12 against run 11e, `compare-runs.ps1`)**: world median 93.7 to 125.8 ms (+34%), p95 120
   to 226 ms; "on the GPU" 30.7 to 50.1 ms (+63%); preparing 42.1 to 49.7 ms; copying back 30.6 to 38.8 ms;
   the submitting thread waits for the card 29.2 to 52.1 ms; card busy 97 and 96%; draws the same (4350).
@@ -191,6 +201,33 @@ Cost: a rough guess of the session's work plus the runs the user must do.
      `target`, make its shader cache, and have the user run it once at the same place. If that is fast,
      bisect the merge's PRs (one build and one run each; ask the user first).
 - **Done when**: the cause is known and fixed or switched off, or the slowdown is shown to be the spread.
+
+### P1: Asynchronous present (from Kelvaroq)
+
+- **Why**: our title waits 30 to 33 ms a frame in present (runs 11e, 13: "threads of the title waited ...
+  ms at presents"), while the submit thread works 80 to 87 ms. Kelvaroq's patches 0046 and 0048 let the title
+  record the next frame while the submit thread prepares this one, at most two frames ahead: p50 115.5 to
+  108.5 ms, p95 568 to 262 ms, 60% more heavy frames in the same time.
+- **Where (theirs)**: `C:\Users\milan\Documents\kelvaroq\native\patches\0046-async-present-frame-waits.patch`
+  (`fence.rs`, a new `frame_wait.rs`, `host.rs`, `queue.rs`) and `0048-async-present-default.patch`. **Here**:
+  `crates/victory-gpu/src/queue.rs` (present, `VICTORY_ASYNC_SUBMIT`'s `queue::behind`), `fence.rs`.
+- **Read (2026-11-27): this fork has it already.** With `VICTORY_ASYNC_SUBMIT=1` (in the profile) the
+  present goes into our submit thread's line (`queue.rs` `present` → `queue/behind.rs` `present`), and the
+  title then waits until at most `VICTORY_SUBMIT_FRAMES` presents are still unsent (`behind.rs`
+  `frames_most`, **default 1**: the frame before must be sent). The 30 ms "at presents" is that wait.
+  Kelvaroq's equivalent allows two frames ahead (`FRAMES_AHEAD=2`). No port needed.
+- **Approach**: a run with `-More @{VICTORY_SUBMIT_FRAMES='2'}`, standing still at the usual place;
+  compare with runs 13 and 15. Watch the title's wait at presents, ms/frame, p95, and private memory (a
+  frame more of lists and copies in flight). `VICTORY_SUBMIT_DEPTH` (64 submissions) stays: the title waited
+  0 ms for room in the line.
+- **Done when**: the title's wait at present near zero, and ms/frame and p95 better beyond the spread.
+- **Run 16 (2026-11-27 02:15, `out\runs\2026-11-27_02-15-03`, standing still 02:17:26 to 02:19:40)**: the
+  title's wait at present **38 to 0 ms**, but ms/frame **99.9** (run 15: 96.9, run 13: 101.6), p95 106
+  (103, 126), card 96% busy, the submit thread working 90 ms and waiting for the card 53 ms. As Kelvaroq
+  found, the submit thread and the card are the frame's critical path; the title's wait was not adding to
+  it. **No gain**, and a frame more latency: not into the profile. P1 closed. The frame is limited by the
+  submit thread's preparing (about 35 to 45 ms) plus the card (35 to 50 ms): K5, F3, F4 and Kelvaroq's
+  "translate once" idea are where frame time is.
 
 ### V1: Black glass and black screens
 
@@ -225,16 +262,47 @@ Cost: a rough guess of the session's work plus the runs the user must do.
      `create_placed_uav`) and writes the address into its copy in the heap itself, which renderer port 2
      sees as a view record (`descriptor.rs` `placed_of`: shape plus address); or the address is in words 12
      to 15 (the warning prints only words 0 to 11).
+- **Run 14b (2026-11-27 01:54): the hypothesis is wrong.** With the diagnostics below, not one view of a
+  block-compressed texture was made through method `0x238` (no "made by the title" line), none was read from
+  a record and none was bound as unordered access, while the warning came 13 times as before. **Read**: in
+  `descriptor/host.rs` `make`, the branch `View::Placed(unordered, ..)` gives that warning for every placed
+  texture view `placed_texture` finds no texture for, also shader resource views (method `0x230`); the text
+  said "unordered" regardless. So the warnings were **shader resource views with address 0**: the SRV shape
+  of the words fits. Most likely null views the title fills unused table slots with; harmless. The block
+  twin has nothing to do here; keep `VICTORY_BLOCK_TWIN` off. The warning now says which kind it is
+  ("placed texture view with no texture at its address (null: reads give zeros)" for shader views).
+- **What is left of V1**: the phone and the window are still black, cause unknown. One `HERO LEAD` line in
+  run 14b (`texture.rs` `placed_in_host_written`: a 35x1 view, format 29, inside a 128x128 texture, format 78,
+  the host copied into) is a different mechanism; too small to be the phone, but worth knowing.
+- **Next (prove which texture is black)**:
+  1. Run 16: `-More @{VICTORY_CAPTURE_WORLD_ALSO=((1..200 | ForEach-Object { $_ * 15 }) -join ',')}` with
+     `-CaptureWorld`: a picture every 15 frames from the first world frame on (200 pictures, about the first
+     5 minutes at 10 fps), in `frames\`. The user watches the opening cutscene. Find the frames showing
+     the window and the phone.
+  2. Run 17: the same, with `VICTORY_DUMP_TARGETS=1` and `VICTORY_CAPTURE_WORLD_ALSO` set to those frames
+     and their neighbours (the cutscene's frame numbers may shift a little between runs): `capture.rs`
+     saves every texture those frames render to or write, and `frame-<n>-ops.txt` says which pass wrote
+     which target. Find the target that should hold the phone's screen and see whether it is empty, or
+     whether it is filled and the read of it is wrong.
+- **Built for run 14 (2026-11-27)**, all behind `VICTORY_BLOCK_TWIN=1` (kept: they cost nothing when off):
+  - `blocktwin::seen` logs lines `block twin: a view of a block-compressed placed texture <place>` with
+    all 16 description words and the address, counted apart with and without an address (the first 12 of
+    each, then every power of two), at three places: **made by the title (0x238)** (with handle and caller,
+    in `descriptor.rs` `create_placed_uav`), **read from a heap record** (`placed_of`, with the record
+    number), and **bound as unordered access** (`draw.rs` `readable`).
+  - `blocktwin::view_level`: the level from word 4 when word 2 is the mapping `0x1688`, else word 2
+    (test `blocktwin::tests::the_level_of_views_in_either_shape`).
 - **Next**:
-  1. Log, for the first such views: all 16 description words, the handle, the caller (`crash.rs`
-     `locate`) in `create_placed_uav`; in `make`, whether the view came from `create_placed_uav` or from a
-     record (`placed_of`), with its address. Behind `VICTORY_BLOCK_TWIN`, so normal runs stay quiet.
-  2. Run 14 (the user watches the opening cutscene). Read whether the same slots get an address later
-     (port 2's "view record ... made now" lines name slots and writers; 33 such lines in run 12).
-  3. Fix `block_twin_view`: the level from word 4, the address from where step 2 shows; a test with the
-     real layout `[71, 4, 5768, 0, <level>, 15, ...]` next to the existing one.
-  4. Run 15: the user judges the window and the phone. If the game's processor reads these textures too,
-     writing back is needed (`texback.rs`, `VICTORY_TEXTURE_BACK`).
+  1. Run 14 with `-More @{VICTORY_BLOCK_TWIN='1'}`: the user watches the opening cutscene (window and
+     phone), then stands still. Read the `block twin:` lines:
+     - **bound** with an address: the twin should now act (look for `block twin: levels written`).
+     - **bound** only at address 0: the address is not in words 10/11; compare the 16 words of "made"
+       and "record" lines for where it is, and check whether the caller makes them as null views.
+     - **never bound**: these views are not what the shaders write the phone through; then the
+       earlier step "prove which texture is black" (`VICTORY_CAPTURE_WORLD`, `VICTORY_DUMP_TARGETS`) comes
+       first, and the hypothesis of V1 must be revisited.
+  2. Fix where the address is read; run 15: the user judges the window and the phone. If the game's
+     processor reads these textures too, writing back is needed (`texback.rs`, `VICTORY_TEXTURE_BACK`).
 - **Risk**: mistakes in barriers or formats can hang the card (a driver reset); test without the game
   first.
 - **Done when**: the glass and the phone in the cutscene show something, and the warning disappears or is
@@ -287,9 +355,45 @@ Cost: a rough guess of the session's work plus the runs the user must do.
   a budget between 6 and 12 GiB; `VICTORY_TEXTURE_STAGE_MB` sets it), the most recently written slots
   first, at most 4096 a pass, and none when `resource::room` says the card is full. A texture whose memory
   is not yet mapped is looked at again after 1, 2, 4 ... frames, at most about a second.
+- **Measured (runs 11e, 13, 14b, 2026-11-27)**: the line `textures shown, since the start (crate::texlate)`
+  splits textures by how long from the title's write to being shown. Written into memory that is there:
+  mean 190 to 260 ms, half under 100 to 166 ms. **Written into memory the layer had to wait for: 35,000 to
+  51,000 textures, mean 16.7 to 18.2 s, half under 16 s, 90% over 32 s.** The queue held up to 19,700 to
+  21,800 slots "waiting for their memory". This is the same in every run; it is what the user sees as
+  textures arriving far too late, worst in the opening cutscene (run 14b, where the frame also took 200 to
+  1550 ms with "0.0 on the GPU" for a minute while the title loaded; standing still afterwards 100 ms, as in
+  run 13).
 - **Approach**:
-  1. Measure the queue again in run 13 (the line "textures picked by index, the queue"), from loading the
-     world on, now that the card has room.
+  0. **Worked out (2026-11-27, read)**: in `draw.rs` `heap_textures`, a slot whose memory is not mapped
+     yet is looked at again after 1, 2, 4 ... frames, up to `most` frames. Without
+     `VICTORY_TEXTURE_LOOK_MS`, `most = (4000 / took).clamp(16, 256)`, where `took` is the time since the
+     last pass of *any* heap (several a frame), not a frame's time: with passes every 15 to 25 ms that is
+     160 to 256 frames, **16 to 26 s at 10 fps**, and longer while loading at 1 to 5 fps. The code's own
+     comment says so ("often 256 frames, 13-18 s"). `VICTORY_TEXTURE_LOOK_MS=<ms>` (upstream, off by
+     default, never measured here) counts by the frame's time instead: `ms / frame_ms`, between 1 and 256
+     frames.
+     **Measured**: the line's "last look that found the memory away to the upload" (how late the memory's
+     arrival was noticed, at most) is **7.7 s on average in run 13 and 8.6 s in run 14b**, of the 18 s
+     those textures took. So about half of the lateness is the layer not looking. (The runtime tells the
+     layer of memory it maps, `texture_slots_remapped`; the looks are for what it does not tell.)
+     `scripts\compare-runs.ps1` now shows these three numbers ("texture shown, memory there", "texture
+     shown after waiting", "memory noticed late by"), over the window.
+  0b. **Run 15**: the profile plus `-More @{VICTORY_TEXTURE_LOOK_MS='500'}` (at 10 fps at most 5 frames
+     between looks; while loading at 1 fps, every frame). The user watches the opening cutscene and stands
+     still as usual. Compare with run 14b (the cutscene) and run 13 (standing still): "memory noticed late
+     by" should drop from about 8 s to under 1 s, "texture shown after waiting" by the same, with
+     ms/frame unchanged (the looks cost a page-table query each; up to 20,000 slots wait). If it works:
+     into the NVIDIA profile, and K6 makes it the default.
+  0c. **Run 15 (2026-11-27 02:08, `out\runs\2026-11-27_02-08-12`)**: over the whole run against run 14b,
+     "memory noticed late by" 8.6 to **6.6 s** (-23%), "texture shown after waiting" 18.1 to **19.0 s**
+     (unchanged), p95 556 to 169 ms, median 121 to 101 ms; textures let go about 12,000 a minute in both,
+     and the card had no room for a while (4 passes a minute). Standing still (02:10:42 to 02:12:50 against
+     run 13): **96.9 ms**, p95 103 (run 13: 101.6, p95 126), within the spread. So the looks were **not** the
+     main cause: a texture still waits about 19 s, mostly for memory that is really not there yet, or for
+     room on the card while the cutscene loads. Kept off the profile until a second run shows the p95 gain.
+     Next for T1: log, for a sample of waiting slots, how long the memory was away and how long the slot
+     then waited for room (`resource::room` false) before its upload; and try Kelvaroq's smaller staging
+     budget for cards under 10 GB (`VICTORY_TEXTURE_STAGE_MB=64`).
   2. Count per second instead of per frame: MB to the card and passes without room a second.
   3. While loading (low frame rate), let the budget apply per time instead of per frame, so 1 fps does not
      starve the queue; textures that this frame's draws read before the rest.
@@ -319,7 +423,11 @@ Cost: a rough guess of the session's work plus the runs the user must do.
   1. `victory translate C:\Games\CTA6-CL\shaders.rpf --validate --pipelines --list` with
      `VICTORY_D3D12_DEBUG=1`: the D3D12 debug layer says why.
   2. Likely causes on NVIDIA: a `WaveSize(64)` attribute (`lower.rs` says NVIDIA refuses it), more than
-     32 KB of groupshared (the console has 64 KB of LDS), or a root signature that does not fit.
+     32 KB of groupshared (the console has 64 KB of LDS), or a root signature that does not fit. **Kelvaroq
+     found the first** on an RTX 5080 (its `documentation.md`: seven compute pipelines refused because they
+     need waves of 64; forcing 32 gives wrong results), so G2 is the same work as G1: its patch
+     `0052-wave64.patch` (Kelvaroq's `WAVE64_PAIRED`, `emit/bitcode/paired.rs`) runs them paired on 32-lane
+     cards, off by default there pending validation.
   3. For each cause a form NVIDIA does take; LDS over 32 KB is the hardest.
 - **Done when**: each of the seven has a pipeline, or a recorded reason with a follow-up plan.
 
@@ -521,6 +629,7 @@ not work here (F4). `victory replay --dump <name>` gives the DXIL of a pipeline;
 | K1 | A frame capture | `C:\victory-capture\capture-1` (run 5) |
 | K3 step 1 | `VICTORY_CARD_BUFFERS_MIN_MB=1` | run 8: 165 to 100 ms, the card 110 to 56 ms |
 | - | Upstream sync | merge `aaf0f31` (2026-11-27), shader cache rebuilt |
+| S1 | The slowdown after the merge | none: run 13 101.6 ms, within the spread (run 12's 126 ms was the new pipelines or the spread) |
 | - | `scripts\watch-run.ps1` | follows a run for a session |
 
 ---
@@ -562,6 +671,27 @@ every 5 seconds):
 | Pipelines through device methods `0x1c8` and `0x218` that do not exist | thousands of calls | G3 |
 | The ray-tracing structure builder (off) | 260 to 3600 draws a frame | none; intended |
 | The PC FidelityFX upscaler DLL (`amd_fidelityfx_upscaler_xbox.dll`) is refused by the host policy | 1 | none; see README for FSR |
+
+### Ideas from Kelvaroq (another NVIDIA fork, read 2026-11-27)
+
+`https://github.com/stellarr-studio/kelvaroq`, cloned to `C:\Users\milan\Documents\kelvaroq` (not built or
+run). It is 65 patches (`native/patches`) on `fxceless/victory-fork` revision `f85101b`, which shares history
+with this fork (merge-base `a26859f`; this fork is about 615 commits further). Measured on an RTX 5080 at
+3840x2160, heavy prologue frames: 255 to 108.5 ms. Its notes are in French in `documentation.md`. Its
+patches do not apply here as they are; the ideas do. Compared with this fork:
+
+| Kelvaroq | What it does | Here | Worth it? |
+|---|---|---|---|
+| 0046, 0048 Kelvaroq's `ASYNC_PRESENT`, Kelvaroq's `FRAMES_AHEAD=2` | the title records the next frame while the submit thread prepares this one, at most two frames ahead; its p50 115.5 to 108.5 ms, **p95 568 to 262 ms**, the title 0.1 ms in present | **missing**; our title waits 30 to 33 ms a frame at presents (runs 11e, 13) | **yes, first** (new WP P1) |
+| 0052 Kelvaroq's `WAVE64_PAIRED` | 64-lane compute programs on 32-lane cards, paired (off by default there, "pending physical GPU validation") | missing; our G1 (3 shaders) | yes, with G1 |
+| documentation, 0047 | **the seven refused compute pipelines need waves of 64**; forcing 32 would give wrong results | our G2 | answers G2's question: same work as G1 |
+| 0041 Kelvaroq's `MESH_LAUNCH`, Kelvaroq's `CARD_HASH_WIDE` | an amplification stage reads and bounds each indirect mesh record on the card, instead of a pass of ours with two full waits per draw; its card busy 78 to 35%, p50 198 to 120 ms. The card's hash of a 64 KB block with 64 threads | partly: we bound only about 160 indirect commands a frame (runs 13, 14b), so most of the gain is already ours; the wide hash is not checked | check our card hash first (K5) |
+| 0044, 0045 copies in the process, `GetWriteWatch` once per reservation | `rep movsb` with a fault handler instead of `ReadProcessMemory` | **already here** (`safecopy.rs`); our write-watch asks cost about 5 ms a frame | no |
+| 0038 to 0040 direct constants, ReBAR copies, copy queues | table constants read on the card; read-only copies in CPU-visible VRAM | GPU upload heaps exist here (`host.rs`, `shadow.rs`); constants still copied (12,000 a frame, F4) | maybe, with F4 |
+| 0054 Kelvaroq's `TEXTURE_EVICT_FRAMES`, Kelvaroq's `TEXTURE_LEVEL_BUDGET` | reclaims host copies no live slot names, for waiting uploads | not checked against ours | maybe, with T1 and L1 |
+| 0056 DXR | builds and traces ray-tracing structures | the builder is off here (no ray tracing wanted) | no |
+| 0063 Kelvaroq's `UMA` | gives the card the game's memory as on the console, instead of copying every frame | not here; theirs is still "in testing" and 86 KB of patch on an old base | watch, not now |
+| launcher profile | for cards under 10 GB VRAM: `VICTORY_TEXTURE_STAGE_MB=64`, `VICTORY_CARD_BUFFERS_MB=256` | ours: stage 192 MB, card buffers from 1 MB (K3) | a run to compare (T1/K3) |
 
 ### What is needed from the user
 

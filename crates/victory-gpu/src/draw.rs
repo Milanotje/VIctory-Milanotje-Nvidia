@@ -4386,6 +4386,11 @@ impl RecordHash {
 
 fn readable(list: &HostList, kind: ResourceType, view: &View) {
     const UNORDERED_ACCESS: u32 = 0x8;
+    if kind == ResourceType::Uav
+        && let View::Placed(true, resource, desc) = view
+    {
+        crate::blocktwin::seen(crate::blocktwin::Seen::Bound, resource, desc, String::new);
+    }
     // A shader writes a block-compressed texture the title placed: through
     // its twin, which stays in the unordered access state (`crate::blocktwin`).
     if kind == ResourceType::Uav

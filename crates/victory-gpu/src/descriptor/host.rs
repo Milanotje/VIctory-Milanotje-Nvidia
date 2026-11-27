@@ -4538,13 +4538,26 @@ fn make_twinned(
                 let times = TIMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                 let at = u64::from(desc[10]) | u64::from(desc[11]) << 32;
                 let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+                // Shader resource views come here too, when no texture is
+                // made at their address (`placed_texture`); in runs 12 to 14
+                // all of them had address 0 (null views the title fills its
+                // tables with), which this message used to call unordered.
                 if (said.len() < 64 && said.insert(at)) || times.is_power_of_two() {
-                    tracing::warn!(
-                        address = format_args!("{at:#x}"),
-                        times,
-                        "placed unordered texture view not mirrored (null: writes through it are lost): resource {resource:?}, view {:?}",
-                        &desc[..10]
-                    );
+                    if *unordered {
+                        tracing::warn!(
+                            address = format_args!("{at:#x}"),
+                            times,
+                            "placed unordered texture view not mirrored (null: writes through it are lost): resource {resource:?}, view {:?}",
+                            &desc[..10]
+                        );
+                    } else {
+                        tracing::warn!(
+                            address = format_args!("{at:#x}"),
+                            times,
+                            "placed texture view with no texture at its address (null: reads give zeros): resource {resource:?}, view {:?}",
+                            &desc[..10]
+                        );
+                    }
                 }
                 return None;
             }
@@ -4947,12 +4960,11 @@ pub(crate) fn block_twin_view(view: &View) -> Option<(crate::object::This, u32)>
         return None;
     }
     let words: &[u32; 10] = desc[..10].try_into().ok()?;
-    let uav = uav_desc(words);
-    if uav.ViewDimension != D3D12_UAV_DIMENSION_TEXTURE2D {
+    // Word 1 is the dimension, 4 a 2D texture in either shape.
+    if words[1] != D3D12_UAV_DIMENSION_TEXTURE2D.0 as u32 {
         return None;
     }
-    // SAFETY: the member the dimension says.
-    let level = unsafe { uav.Anonymous.Texture2D.MipSlice };
+    let level = crate::blocktwin::view_level(words);
     let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
     let texture = crate::resource::texture_at(address, resource)?;
     Some((texture, level))
