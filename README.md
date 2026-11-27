@@ -38,6 +38,8 @@ at the first place after the opening:
 | 11b-11e | the same settings again | 94-112 ms: the spread between runs with nothing changed |
 | 13 | after merging 49 upstream commits | 101.6 ms, p95 126 ms: the merge costs nothing measurable |
 | 02-44 | texture slots waiting for their memory looked at at least every 0.5 s (`VICTORY_TEXTURE_LOOK_MS=500`) | world 103.7 ms, **p95 125 ms** (334 ms before); such textures arrive after 3.3 s instead of 4.0 s |
+| 28 | four patches from [trustno1-coder/VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA) (helper threads at the submit thread's priority, fewer wake-ups, BC7 rotation, card copies from a list) | 97.3 ms, p95 105 ms; the submit thread works 81 ms a frame instead of 94 |
+| 30 | the translator fix that lets `CS_AlphTransmissionPrefilterMip` translate | 94.5 ms; **the window in the opening shows frosted glass** instead of black |
 
 For comparison, the same fork runs at about 45 ms (22 fps) on an i9-12900K with
 an RX 7900 XTX and 64 GB.
@@ -68,13 +70,14 @@ What was found on this card, and what is done about it:
 | The driver's own pipeline cache works (300 pipelines: 62 s the first time, 2 s the second) | `victory warm` is enough |
 | NVIDIA caps shader-visible view heaps at 1,000,000: no raw twins, so renderer patch 5 (`VICTORY_PORT_CBV`) does nothing here | open |
 | Waves of 32 lanes only: console programs for 64 lanes run in two halves; 3 compute shaders do not translate | open |
-| 7 compute pipelines refused by the driver (`E_INVALIDARG`) | open |
+| 7 compute pipelines refused by the driver (`E_INVALIDARG`) | one fixed (run 30: a translator fault, after codec_d's `545f890`); 6 open |
 | Title buffers under 16 MiB stayed in the PC's memory, read by the card over PCIe | **fixed** for this PC with `VICTORY_CARD_BUFFERS_MIN_MB=1` (in the NVIDIA profile): 165 to 100 ms |
 | 3 GB was kept for render targets that use about 1.5 GB | `VICTORY_CARD_ROOM_FOR_TARGETS_MB=1900` in the NVIDIA profile |
 | The card's 8 GB is full again with the buffers on it: textures are let go and made again | `VICTORY_TEXTURE_MAX=512` in the NVIDIA profile (the layer lowered its cap only near a full card) |
 | Texture slots waiting for the title's streaming were looked at again only every 16-26 s at 10 fps (the back-off was counted in heap passes, not frames) | `VICTORY_TEXTURE_LOOK_MS=500` in the NVIDIA profile: their arrival noticed after 0.2 s instead of 1.3 s |
-| The submitting thread, the frame's critical path, waits 40-80 ms a frame for one 240-byte fill of constants that a flight's shader may write (`0x992738280`, every run) | next: `VICTORY_PLACED_ORDER=1` lets the card do it in order ([plan](docs/PLAN-NVIDIA.md), F6) |
-| A phone's screen and a window in the opening stay black | open: the cause is not known. Writes to block-compressed textures were the first guess (`VICTORY_BLOCK_TWIN`, kept as a diagnostic); run 14b showed those views were empty shader views |
+| The submitting thread, the frame's critical path, waits 40-80 ms a frame for one 240-byte fill of constants that a flight's shader may write (`0x992738280`, every run) | `VICTORY_PLACED_ORDER=1` halves the wait but gains nothing while the card is 96% busy (run 20); off ([plan](docs/PLAN-NVIDIA.md), F6) |
+| A window and a phone in the opening were black | **the window and the phone's body fixed** (run 30): the program that blurs the scene for glass, `CS_AlphTransmissionPrefilterMip`, never had a pipeline. The phone's screen is still black: its app is drawn into a 736x1280 target (run 31), but the screen reads it some other way; `VICTORY_TARGET_WATCH` follows it |
+| More card room for title buffers and windows (`VICTORY_CARD_BUFFERS_MB=1300`, `VICTORY_CARD_WINDOWS_MB=650`) | measured, no gain on 8 GB (run 29) and textures let go |
 | Letting the title run two frames ahead at present (`VICTORY_SUBMIT_FRAMES=2`) | measured, no gain: the title's wait at present went to 0 ms, the frame stayed the same |
 
 What is known to be wrong here:

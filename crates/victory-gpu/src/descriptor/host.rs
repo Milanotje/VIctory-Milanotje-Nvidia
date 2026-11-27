@@ -4548,6 +4548,10 @@ fn make_twinned(
         }
         View::Placed(unordered, resource, desc) => {
             if let Some(view) = placed_texture(view) {
+                #[cfg(feature = "diagnostics")]
+                if let View::Shader(r, _) = view {
+                    crate::resource::watch_view(r as crate::object::This, "heap slot");
+                }
                 return make(&view, at);
             }
             const BUFFER: u32 = 1;

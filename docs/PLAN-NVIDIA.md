@@ -110,8 +110,9 @@ each new kind of warning, the state every two minutes and the summary at the end
 
 1. **Runs 28 to 30 done**: four patches from trustno1-coder/VIctory-NVIDIA kept (run 28), K3 step 2 closed
    (run 29), the window fixed by the translator fix for `2da4beb386509b77` (run 30, V1 "Run 30").
-2. **V1, the phone's screen**: `VICTORY_DUMP_TARGETS=1` on the phone close-up (V1, "The phone"); the window's
-   look in the cutscene (too clear) against foxhound's reflection stand-in (commit `2db59d4`).
+2. **V1, the phone's screen**: run 33 with `VICTORY_TARGET_WATCH=736x1280` (built, not run yet): does the
+   title make a texture of its own in the screen target's memory (V1, "Run 32")? Then the window's look in the
+   cutscene (too clear) against foxhound's reflection stand-in (commit `2db59d4`).
 3. **K6** (the profile's settings as defaults for cards up to 8 GB) and **L1** (sharp loading screens);
    then the review's RAM test `VICTORY_WINDOW_KB=1024` (E1).
 
@@ -148,6 +149,8 @@ frame lines with 500 draws or more and `being made 0`, standing still unless sai
 | 28 | `2026-11-27_11-25-45` | four patches from trustno1-coder/VIctory-NVIDIA: BC7 rotation only in modes 4 and 5 (`6726920`), the submit thread's helpers at its priority (`80c70b7`, `VICTORY_HELPER_PRIORITY`), spread work wakes only the threads it needs (`8c1fa5d`), card copies taken from a list (`441446d`) | **97.3 ms**, p95 105 standing still (11:29:00 to 11:31:00) against 102.3, p95 113 in run `02-44-04` at the same time after its start | within the spread, but all one way: submit thread works 94 to 81 ms, waits on the card 57 to 36, heap pass waits 9.4 to 4.4, a texture shown after waiting 4.5 to 2.0 s; the card still 96% busy. Kept |
 | 29 | `2026-11-27_11-34-23` | on top of run 28: `VICTORY_CARD_BUFFERS_MB=1300`, `VICTORY_CARD_WINDOWS_MB=650` (K3 step 2, after foxhound `2203538`) | **91.7 ms**, p95 100 (11:36:47 to 11:38:47) against run 28 | within the spread; the card stays 96% busy; 183 textures let go a minute (0 in run 28), made again 3 to 40 a minute, shown after waiting 2.0 to 3.1 s. Not into the profile |
 | 30 | `2026-11-27_11-51-33` | on top of run 28: the translator fix for `2da4beb386509b77` (`resource.rs`, after codec_d `545f890`), `TRANSLATOR_VERSION` 3, cache refilled with `victory shaders` | **94.5 ms**, p95 101 (11:56:44 to 11:58:44) against run 28 | `CS_AlphTransmissionPrefilterMip` gets its pipeline (refused in every run before); **the window shows Lucia through frosted glass**, as blurred and detailed as a PS5 video at the standing place; the phone is white, no longer black; its screen still empty; in the cutscene the window shows too much of the room around her. Kept |
+| 31 | `2026-11-27_12-14-35` | `-CaptureWorld`, `VICTORY_DUMP_TARGETS=1`, `VICTORY_CAPTURE_WORLD_ALSO` +70 to +96 every 2nd (V1, the phone) | not timed | frame 2434 the phone close-up; the app is drawn into a 736x1280 target from a YUV video, but nothing reads the target by its handle and the screen shows black (V1 "Run 31") |
+| 32 | `2026-11-27_12-24-11` | `VICTORY_TARGET_WATCH=736x1280` (V1, the phone) | not timed | the screen target is made at `0x66f800000`; no placed view lies in its memory; the screen black (V1 "Run 32") |
 | 14b | `2026-11-27_01-54-55` | `VICTORY_BLOCK_TWIN=1` with V1's diagnostics; the user watched the opening cutscene | 120.8 ms over the whole run; **100 ms** standing still (00:57:34 to 00:58:42 UTC) | the V1 hypothesis is wrong (the warnings were null shader views); the cutscene ran at 200 to 1550 ms a frame while loading, textures 16 to 18 s late on average (T1) |
 
 ---
@@ -457,6 +460,32 @@ Cost: a rough guess of the session's work plus the runs the user must do.
     where the video shows mostly Lucia: likely the reflection layer missing without rays (try foxhound's reflection stand-in,
     its commit `2db59d4` and the five after it, with the alpha layer on, needs a port); (2) the phone's screen is still empty (dumps as
     above); (3) no ray-traced light on the glass (the builder is off).
+  - **Run 31** (`2026-11-27_12-14-35`, first world frame 2364; target dumps at world frames +70 to +96; a first
+    try, `12-11-13`, ended when the window was suspended): frame 2434 (+70) is the phone close-up, the phone
+    white and the table covered in the menus of the video. **The app is drawn**: target `0x2ae9578bc10`,
+    736x1280 format 29, holds the "ryde me / DRIVER ACCOUNT SUSPENDED" screen exactly as in the video. It is
+    written by two draws (operations 25 and 2716, pixel `3bfe730f7e24ee1a`) that read three R8 planes, 736x1280
+    and two 368x640 (`of 0x2acb50022b0`, `0x2acb5001bb0`, `0x2acb5001670`) with the constants 1.402 and -0.714:
+    a YUV video (Bink) turned into colour. Yet the presented picture shows the screen black with its cracks, and
+    **no operation of the frame reads the target by its handle**: the phone's material reads it some other way
+    (a placed view or a texture picked by index at the target's title address), and that read finds title
+    memory, not our host target. The user saw the app on the screen for a few frames before it went black, which
+    fits a read that only sometimes meets the target's contents. (Frames 2436 to 2452 were cut short by the
+    dumps' stalls.) **Next**: find the read: log, for render targets made at a title address, that address, and
+    for views made at an address that a host target covers, which target they found (or that they found none).
+  - **Built for run 32**, `VICTORY_TARGET_WATCH=<w>x<h>` (diagnostics builds, `resource.rs` `watched`): says where
+    a target of that size is made ("watched target made"), every view placed in its memory and how it is read
+    (a draw's table or a heap slot, and whether `alias_of` finds the target), every texture of that size placed
+    in no target's memory, and every title texture made in the target's memory, before or after it ("a title
+    texture in a watched target's memory").
+  - **Run 32** (`2026-11-27_12-24-11`, `VICTORY_TARGET_WATCH=736x1280`, the user watched to the phone; the screen
+    black): the target is made at `0x66f800000` (3,932,160 bytes, format 29, one level, flags `0xc00001`), and
+    **no placed view lies in its memory**, through a draw's table or a heap slot: `alias_of` (which shows a
+    target through a view placed at its address) is never reached. The title-texture line was added after this
+    run. **Next (run 33)**: the same switch; if the title makes a texture of its own over the target's memory,
+    that texture is filled from title memory, which nothing writes (the fix: give it the target's texels, as
+    `alias_of` does for placed views); if nothing shows, the screen gets the picture by a copy, to be followed
+    in the ops of a dump.
 - **Built for run 14 (2026-11-27)**, all behind `VICTORY_BLOCK_TWIN=1` (kept: they cost nothing when off):
   - `blocktwin::seen` logs lines `block twin: a view of a block-compressed placed texture <place>` with
     all 16 description words and the address, counted apart with and without an address (the first 12 of

@@ -1567,6 +1567,118 @@ pub(crate) fn alias_of(this: This) -> Option<This> {
     same.then_some(other)
 }
 
+/// `VICTORY_TARGET_WATCH=<w>x<h>` (diagnostics): the size of the title
+/// targets to follow (V1: the phone's screen, 736x1280).
+#[cfg(all(windows, feature = "diagnostics"))]
+fn watched(d: &ResourceDesc) -> bool {
+    static SIZE: std::sync::OnceLock<Option<(u64, u32)>> = std::sync::OnceLock::new();
+    let size = SIZE.get_or_init(|| {
+        let v = std::env::var("VICTORY_TARGET_WATCH").ok()?;
+        let (w, h) = v.trim().split_once('x')?;
+        Some((w.parse().ok()?, h.parse().ok()?))
+    });
+    size.is_some_and(|(w, h)| d.dimension != BUFFER && d.width == w && d.height == h)
+}
+
+/// A target the host writes made with the watched size: where it lies
+/// (`VICTORY_TARGET_WATCH`, diagnostics).
+#[cfg(all(windows, feature = "diagnostics"))]
+fn watch_target_made(this: This, d: &ResourceDesc, address: u64) {
+    if watched(d) {
+        let bytes = footprint(d).map_or(0, |f| f.size);
+        tracing::info!(
+            target = ?this, address = format_args!("{address:#x}"), bytes, format = d.format,
+            levels = d.mip_levels, flags = format_args!("{:#x}", d.flags), layout = d.layout,
+            "watched target made"
+        );
+        // Title textures made before it in its memory.
+        for &t in textures().iter() {
+            let o = resource(t as This);
+            let at = o.data() as u64;
+            if t != this as usize && (address..address + bytes).contains(&at) {
+                watch_texture_in(t as This, &o.desc, this, at - address, "before");
+            }
+        }
+    }
+}
+
+/// A title texture the title (not a view) made in `d` at `address`: said
+/// when a watched target covers that memory (`VICTORY_TARGET_WATCH`).
+#[cfg(all(windows, feature = "diagnostics"))]
+fn watch_texture_made(this: This, d: &ResourceDesc, address: u64) {
+    if std::env::var_os("VICTORY_TARGET_WATCH").is_none() {
+        return;
+    }
+    let covering = {
+        let targets = TARGETS_AT.lock().unwrap_or_else(|e| e.into_inner());
+        targets.range(..=address).next_back().map(|(&start, &t)| (start, t as This)).filter(|&(start, t)| {
+            let o = resource(t);
+            watched(&o.desc) && footprint(&o.desc).is_some_and(|f| address < start + f.size)
+        })
+    };
+    if let Some((start, target)) = covering {
+        watch_texture_in(this, d, target, address - start, "after");
+    }
+}
+
+#[cfg(all(windows, feature = "diagnostics"))]
+fn watch_texture_in(this: This, d: &ResourceDesc, target: This, offset: u64, made: &str) {
+    tracing::info!(
+        texture = ?this, target = ?target, offset, %made,
+        width = d.width, height = d.height, format = d.format, levels = d.mip_levels,
+        flags = format_args!("{:#x}", d.flags), layout = d.layout,
+        alias = alias_of(this).is_some(),
+        "a title texture in a watched target's memory"
+    );
+}
+
+/// For a view of texture `this` used through `path` (a draw's table, or a
+/// slot of the heap shaders pick from by index): if it is a texture made
+/// for a view the title placed in memory that a watched target covers, or
+/// is itself of the watched size, says once per texture and path what it
+/// found there (`VICTORY_TARGET_WATCH`, diagnostics).
+#[cfg(all(windows, feature = "diagnostics"))]
+pub(crate) fn watch_view(this: This, path: &'static str) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if this.is_null() || std::env::var_os("VICTORY_TARGET_WATCH").is_none() {
+        return;
+    }
+    let r = resource(this);
+    if !r.host.placed.load(Relaxed) {
+        return;
+    }
+    let at = r.data() as u64;
+    let covering = {
+        let targets = TARGETS_AT.lock().unwrap_or_else(|e| e.into_inner());
+        targets.range(..=at).next_back().map(|(&start, &t)| (start, t as This)).filter(|&(start, t)| {
+            let o = resource(t);
+            watched(&o.desc) && footprint(&o.desc).is_some_and(|f| at < start + f.size)
+        })
+    };
+    if covering.is_none() && !watched(&r.desc) {
+        return;
+    }
+    static SAID: std::sync::Mutex<std::collections::BTreeSet<(usize, &'static str)>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    if !SAID.lock().unwrap_or_else(|e| e.into_inner()).insert((this as usize, path)) {
+        return;
+    }
+    let d = &r.desc;
+    match covering {
+        Some((start, target)) => tracing::info!(
+            view = ?this, %path, target = ?target, offset = at - start,
+            width = d.width, height = d.height, format = d.format, levels = d.mip_levels, layout = d.layout,
+            alias = alias_of(this).is_some(),
+            "a placed view in a watched target's memory"
+        ),
+        None => tracing::info!(
+            view = ?this, %path, address = format_args!("{at:#x}"),
+            width = d.width, height = d.height, format = d.format, levels = d.mip_levels, layout = d.layout,
+            "a placed view of the watched size, in no target's memory"
+        ),
+    }
+}
+
 /// Whether host copies are made on first use. On by default;
 /// `VICTORY_LAZY_TEXTURES=0` makes each when the title creates its texture,
 /// as before.
@@ -2808,6 +2920,12 @@ fn hand_out_resource(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(resource.data() as u64, at);
+            #[cfg(feature = "diagnostics")]
+            watch_target_made(at as This, &desc, resource.data() as u64);
+        }
+        #[cfg(feature = "diagnostics")]
+        if fills(&desc) {
+            watch_texture_made(at as This, &desc, resource.data() as u64);
         }
         if !lazy() {
             let _ = hosted(at as This, true);

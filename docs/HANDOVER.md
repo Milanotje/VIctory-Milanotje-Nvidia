@@ -62,7 +62,8 @@ double-quoted PowerShell strings a backtick escapes the next character, so Markd
   a counting fault, fixed in `d4e20ac`.
 - **Black phone and window (V1)**: the window and the phone's body fixed in run 30: the translator dropped
   `CS_AlphTransmissionPrefilterMip` (`2da4beb386509b77`), so glass read a zero texture. Open: the phone's
-  screen, and the window too clear in the cutscene (plan, V1 "Run 30").
+  screen, and the window too clear in the cutscene (plan, V1 "Run 30"). The screen's app is drawn into a
+  736x1280 target (run 31) that nothing reads by its handle or through a placed view (run 32).
 - **Runs 28 to 30** (from the trustno1-coder fork): four small patches kept (submit thread 94 to 81 ms, frame
   within the spread); more card room for buffers and windows (K3) gains nothing on 8 GB and costs textures.
 
@@ -72,8 +73,12 @@ double-quoted PowerShell strings a backtick escapes the next character, so Markd
    wait for the fill at `0x992738280` (52 to 23 ms a frame), but the frame stays within the spread
    (95.5 ms; the card is 97% busy) and the cutscene's texture glitches get worse. Stays off; F6 waits
    until the card has room (plan, F6 "Result").
-2. **V1**: `VICTORY_DUMP_TARGETS=1` on the phone close-up for its screen; the window's look in the cutscene
-   against foxhound's reflection stand-in (its commit `2db59d4` and five after it, a port).
+2. **V1, run 33 (ready, built)**: `scripts\play-logged.ps1 -Exe C:\Games\CTA6-CL\game_scarlett_master.exe
+   -More @{VICTORY_TARGET_WATCH='736x1280'}`, watch to the phone, then read the log's "a title texture in a
+   watched target's memory" lines (plan, V1 "Run 32"). Later: the window's look in the cutscene against
+   foxhound's reflection stand-in (its commit `2db59d4` and five after it, a port).
+   Keep the game's window in front during a run: when it loses focus the layer ends the title ("window
+   closed: suspending the title", runs 31a and 32).
 3. **K6**: the profile's settings as defaults in code for cards up to 8 GB. **L1**: the texture cap
    only for the world, so loading screens are sharp.
 4. **RAM (E1)**: `VICTORY_WINDOW_KB=1024` against the 4096 default (3.3 GB of windows).
