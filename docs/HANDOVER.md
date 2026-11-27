@@ -13,10 +13,12 @@ is not in the code.
 - The game: `C:\Games\CTA6-CL\game_scarlett_master.exe` (`victory.toml` points there, git-ignored).
 - The PC: Ryzen 7 5800X, 32 GB RAM (pagefile 32-48 GB), RTX 3070 8 GB, driver 621.40, 1080p.
 - Build: `cargo build --locked --profile diag -p victory --features diagnostics` (about 1 minute,
-  `target\diag\victory.exe`). Shader cache rebuilt for translator version 2 on 2026-11-27.
+  `target\diag\victory.exe`). Shader cache rebuilt for translator version 3 on 2026-11-27
+  (`target\diag\victory.exe shaders`, 3 minutes).
 - Other material, outside the repository: a second NVIDIA fork, Kelvaroq, cloned to
   `C:\Users\milan\Documents\kelvaroq` (65 patches on `fxceless/victory-fork`; its ideas are compared
-  in the plan, "Ideas from Kelvaroq"); an independent review of the code and runs in Dutch,
+  in the plan, "Ideas from Kelvaroq"); a third, trustno1-coder/VIctory-NVIDIA (foxhound base, its history
+  merges many forks), cloned to `C:\Users\milan\Documents\trustno1` (runs 28 to 30 took from it); an independent review of the code and runs in Dutch,
   `C:\Users\milan\Downloads\VIctory-codeonderzoek.md` (its points are in the plan under F6 and
   "Other points of the independent review"); the user's local notes per run, in Dutch,
   `out\PROBLEMEN.md` (git-ignored).
@@ -58,8 +60,11 @@ double-quoted PowerShell strings a backtick escapes the next character, so Markd
 - **Late textures (T1)**: a texture whose memory the game has not streamed in yet is shown after about
   3.3 s; once the memory is there, the layer shows it within a frame. Earlier figures of 16-19 s were
   a counting fault, fixed in `d4e20ac`.
-- **Black phone and window (V1)**: cause unknown. The block-compressed-write guess was wrong (those
-  warnings were null shader views); the next step is captures of the cutscene.
+- **Black phone and window (V1)**: the window and the phone's body fixed in run 30: the translator dropped
+  `CS_AlphTransmissionPrefilterMip` (`2da4beb386509b77`), so glass read a zero texture. Open: the phone's
+  screen, and the window too clear in the cutscene (plan, V1 "Run 30").
+- **Runs 28 to 30** (from the trustno1-coder fork): four small patches kept (submit thread 94 to 81 ms, frame
+  within the spread); more card room for buffers and windows (K3) gains nothing on 8 GB and costs textures.
 
 ## What to do next, in order
 
@@ -67,8 +72,8 @@ double-quoted PowerShell strings a backtick escapes the next character, so Markd
    wait for the fill at `0x992738280` (52 to 23 ms a frame), but the frame stays within the spread
    (95.5 ms; the card is 97% busy) and the cutscene's texture glitches get worse. Stays off; F6 waits
    until the card has room (plan, F6 "Result").
-2. **V1**: pictures every 15 frames through the opening cutscene (plan, V1 "Next"), then
-   `VICTORY_DUMP_TARGETS=1` on the frames with the phone.
+2. **V1**: `VICTORY_DUMP_TARGETS=1` on the phone close-up for its screen; the window's look in the cutscene
+   against foxhound's reflection stand-in (its commit `2db59d4` and five after it, a port).
 3. **K6**: the profile's settings as defaults in code for cards up to 8 GB. **L1**: the texture cap
    only for the world, so loading screens are sharp.
 4. **RAM (E1)**: `VICTORY_WINDOW_KB=1024` against the 4096 default (3.3 GB of windows).

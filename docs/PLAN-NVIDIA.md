@@ -100,7 +100,7 @@ each new kind of warning, the state every two minutes and the summary at the end
 | What | WP | State |
 |---|---|---|
 | Many textures arrive late, worst in the opening cutscene | T1 | measured (run 18, fixed measure): textures that wait for their memory take 4 s on average, 3.4 s of it the game's streaming; our upload 14 ms |
-| The phone's screen and the window in the opening cutscene are black | V1 | cause unknown again (run 14b): find the black texture with captures |
+| The phone's screen and the window in the opening cutscene are black | V1 | window and the phone's body fixed (run 30, `CS_AlphTransmissionPrefilterMip` translated); the window shows too much of the room in the cutscene; the phone's screen still empty |
 | Loading screens are low resolution | L1 | cause known (`VICTORY_TEXTURE_MAX=512`) |
 | Lucia's mouth does not move in cutscenes | M1 | guess: a dropped compute shader |
 | The opening cutscene runs at 1 to 5 fps while it loads | T1 | the title loads; "0.0 on the GPU" in those frames |
@@ -108,10 +108,10 @@ each new kind of warning, the state every two minutes and the summary at the end
 
 ### Next three steps
 
-1. **Run 20 (F6) done** (`2026-11-27_10-08-15`): the fill wait halves, the frame stays within the spread and
-   the cutscene's texture glitches get worse; `VICTORY_PLACED_ORDER` stays off (F6, "Result").
-2. **V1**: pictures every 15 frames through the opening cutscene, to find the frames with the phone and
-   the window (V1, "Next"), then `VICTORY_DUMP_TARGETS=1` on those frames. Not in a timing run.
+1. **Runs 28 to 30 done**: four patches from trustno1-coder/VIctory-NVIDIA kept (run 28), K3 step 2 closed
+   (run 29), the window fixed by the translator fix for `2da4beb386509b77` (run 30, V1 "Run 30").
+2. **V1, the phone's screen**: `VICTORY_DUMP_TARGETS=1` on the phone close-up (V1, "The phone"); the window's
+   look in the cutscene (too clear) against foxhound's reflection stand-in (commit `2db59d4`).
 3. **K6** (the profile's settings as defaults for cards up to 8 GB) and **L1** (sharp loading screens);
    then the review's RAM test `VICTORY_WINDOW_KB=1024` (E1).
 
@@ -145,6 +145,9 @@ frame lines with 500 draws or more and `being made 0`, standing still unless sai
 | 14 | `2026-11-27_01-53-37` | started without `VICTORY_BLOCK_TWIN` by mistake; closed after 66 s | - | - |
 | 20 | `2026-11-27_10-08-15` | `VICTORY_PLACED_ORDER=1` (F6) | **95.5 ms**, p95 111 standing still (10:11:15 to 10:13:15) against 101.2, p95 113 in run `02-44-04` at the same time after its start | the fill wait halves (52 to 23 ms a frame), the submit thread waits 54 to 32 ms, but the frame is within the spread (the card is 97% busy); the user saw **more texture glitches in the opening cutscene**: not into the profile |
 | 21 | `2026-11-27_10-17-43` | `-CaptureWorld`, `VICTORY_CAPTURE_WORLD_ALSO` every 3rd world frame to +150, then every 15th (V1) | not timed (1.2 fps while capturing) | first world frame 1581; window close-up +15 to +33 (glass dark behind the mesh), phone +87 to +93 (cracked, screen dark), a face of coloured blocks +111 to +120, +132, +176 to +195 (T1 or a texture's memory; the user saw it in some earlier runs, not in run 20) |
+| 28 | `2026-11-27_11-25-45` | four patches from trustno1-coder/VIctory-NVIDIA: BC7 rotation only in modes 4 and 5 (`6726920`), the submit thread's helpers at its priority (`80c70b7`, `VICTORY_HELPER_PRIORITY`), spread work wakes only the threads it needs (`8c1fa5d`), card copies taken from a list (`441446d`) | **97.3 ms**, p95 105 standing still (11:29:00 to 11:31:00) against 102.3, p95 113 in run `02-44-04` at the same time after its start | within the spread, but all one way: submit thread works 94 to 81 ms, waits on the card 57 to 36, heap pass waits 9.4 to 4.4, a texture shown after waiting 4.5 to 2.0 s; the card still 96% busy. Kept |
+| 29 | `2026-11-27_11-34-23` | on top of run 28: `VICTORY_CARD_BUFFERS_MB=1300`, `VICTORY_CARD_WINDOWS_MB=650` (K3 step 2, after foxhound `2203538`) | **91.7 ms**, p95 100 (11:36:47 to 11:38:47) against run 28 | within the spread; the card stays 96% busy; 183 textures let go a minute (0 in run 28), made again 3 to 40 a minute, shown after waiting 2.0 to 3.1 s. Not into the profile |
+| 30 | `2026-11-27_11-51-33` | on top of run 28: the translator fix for `2da4beb386509b77` (`resource.rs`, after codec_d `545f890`), `TRANSLATOR_VERSION` 3, cache refilled with `victory shaders` | **94.5 ms**, p95 101 (11:56:44 to 11:58:44) against run 28 | `CS_AlphTransmissionPrefilterMip` gets its pipeline (refused in every run before); **the window shows Lucia through frosted glass**, as blurred and detailed as a PS5 video at the standing place; the phone is white, no longer black; its screen still empty; in the cutscene the window shows too much of the room around her. Kept |
 | 14b | `2026-11-27_01-54-55` | `VICTORY_BLOCK_TWIN=1` with V1's diagnostics; the user watched the opening cutscene | 120.8 ms over the whole run; **100 ms** standing still (00:57:34 to 00:58:42 UTC) | the V1 hypothesis is wrong (the warnings were null shader views); the cutscene ran at 200 to 1550 ms a frame while loading, textures 16 to 18 s late on average (T1) |
 
 ---
@@ -442,6 +445,18 @@ Cost: a rough guess of the session's work plus the runs the user must do.
     texture. Next: dump the targets on the phone close-up (with dumps the shot falls around world frames +56 to
     +64, run 22) and look for a portrait-shaped target holding the app; and look in the picture of a later frame
     of the same shot whether the table's menus arrive.
+  - **Run 30** (`2026-11-27_11-51-33`): the cause was G2's `2da4beb386509b77`, `CS_AlphTransmissionPrefilterMip`.
+    trustno1-coder/VIctory-NVIDIA's history carries codec_d's finding (`docs/bug-journal.md`, commit `545f890`):
+    the resource tracer (`resource.rs`, `Tracer::descriptor` and `live`) took the lanes that reach an access but
+    not the EXEC guard of the instruction itself, so the immediate sampler the program builds in one arm of a
+    branch was traced as unknown at the join; the program then never had a host pipeline and the transmission
+    texture stayed zero, so glass that reads it (c720 and others) drew black. Ported with its test, translator
+    version 3. With it the program gets its pipeline, **the window shows Lucia through frosted glass** (the user:
+    as blurred and detailed as a PS5 video at the standing place), and the phone is white instead of black. No
+    skip is needed any more. **Open**: (1) in the cutscene the window shows too much of the room around her,
+    where the video shows mostly Lucia: likely the reflection layer missing without rays (try foxhound's reflection stand-in,
+    its commit `2db59d4` and the five after it, with the alpha layer on, needs a port); (2) the phone's screen is still empty (dumps as
+    above); (3) no ray-traced light on the glass (the builder is off).
 - **Built for run 14 (2026-11-27)**, all behind `VICTORY_BLOCK_TWIN=1` (kept: they cost nothing when off):
   - `blocktwin::seen` logs lines `block twin: a view of a block-compressed placed texture <place>` with
     all 16 description words and the address, counted apart with and without an address (the first 12 of
@@ -607,6 +622,10 @@ Cost: a rough guess of the session's work plus the runs the user must do.
   card busy, "on the GPU", the processor's snapshots, card memory and textures let go (more buffers on the
   card means less room for textures).
 - **Then**: the values that win into the 8 GB class (K6).
+- **Result (run 29)**: 1300 MB of buffers and 650 MB of windows on the card: 91.7 against 97.3 ms (within the
+  spread), the card still 96% busy, and 183 textures a minute let go for the room. On a 4070 SUPER the same
+  change took gameplay from 3 to 21-25 fps (foxhound `2203538`), but that card had the 16 MB minimum; with
+  ours at 1 MB since run 8 the bus is not what keeps this card busy. K3 is closed: no change to the 8 GB class.
 
 ### G2: The seven refused compute pipelines
 
@@ -624,6 +643,8 @@ Cost: a rough guess of the session's work plus the runs the user must do.
      `0052-wave64.patch` (Kelvaroq's `WAVE64_PAIRED`, `emit/bitcode/paired.rs`) runs them paired on 32-lane
      cards, off by default there pending validation.
   3. For each cause a form NVIDIA does take; LDS over 32 KB is the hardest.
+- **Run 30**: `2da4beb386509b77` (`CS_AlphTransmissionPrefilterMip`) has its pipeline after the translator fix
+  in V1 ("Run 30"); six are left.
 - **Done when**: each of the seven has a pipeline, or a recorded reason with a follow-up plan.
 
 ### G1: The three compute shaders for waves of 64
