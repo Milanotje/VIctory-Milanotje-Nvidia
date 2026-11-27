@@ -77,6 +77,10 @@ if (-not $NoCardProfile -and $cardName -match 'NVIDIA') {
     # cap only from 92 % of the budget, after the first thousands were made at 1024): 100 -> 97 ms, no
     # texture let go any more (2387 a minute), the card 7.9 -> 7.5 GB, textures load in the cutscene.
     $cardProfile.VICTORY_TEXTURE_MAX = '512'
+    # Run 2026-11-27_02-44-04 against run 18 (the texture wait measured once, split): texture slots waiting
+    # for their memory are looked at by the frame's time, at least every 0.5 s. Its arrival noticed after
+    # 213 instead of 1346 ms, such textures shown after 3.3 instead of 4.0 s, world p95 334 -> 122 ms.
+    $cardProfile.VICTORY_TEXTURE_LOOK_MS = '500'
 }
 foreach ($k in $cardProfile.Keys) { $settings[$k] = $cardProfile[$k] }
 if ($CaptureWorld) { $settings.VICTORY_CAPTURE_WORLD = '1' }

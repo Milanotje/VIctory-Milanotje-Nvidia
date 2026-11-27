@@ -16,9 +16,10 @@ A stable 30 fps without ray tracing, then as high a frame rate as the PC allows:
 first on an RTX 3070 (8 GB) with 32 GB of RAM, by finding what costs more on an
 NVIDIA card and a smaller PC than on the 24 GB AMD card the fork was built on,
 and changing that. The work packages, what was measured and what is next are in
-**[docs/PLAN-NVIDIA.md](docs/PLAN-NVIDIA.md)**.
+**[docs/PLAN-NVIDIA.md](docs/PLAN-NVIDIA.md)**; the short version and how runs
+are done is in **[docs/HANDOVER.md](docs/HANDOVER.md)**.
 
-## Where it stands (2026-11-26)
+## Where it stands (2026-11-27)
 
 Tested on one machine: Windows 11, Ryzen 7 5800X (8 cores), 32 GB RAM with a
 32-48 GB page file, GeForce RTX 3070 8 GB (driver 621.40), 1080p, Series S
@@ -34,6 +35,9 @@ at the first place after the opening:
 | 7 | 1.9 GB instead of 3 GB kept for render targets (`VICTORY_CARD_ROOM_FOR_TARGETS_MB=1900`) | 165 ms; textures no longer wait for room |
 | 8 | title buffers in the card's memory from 1 MiB up (`VICTORY_CARD_BUFFERS_MIN_MB=1`) | 100 ms (10 fps), p95 102 ms |
 | 11 | textures at most 512 on a side from the start (`VICTORY_TEXTURE_MAX=512`) | **97 ms (10.3 fps), p95 104 ms**; textures load, none let go |
+| 11b-11e | the same settings again | 94-112 ms: the spread between runs with nothing changed |
+| 13 | after merging 49 upstream commits | 101.6 ms, p95 126 ms: the merge costs nothing measurable |
+| 02-44 | texture slots waiting for their memory looked at at least every 0.5 s (`VICTORY_TEXTURE_LOOK_MS=500`) | world 103.7 ms, **p95 125 ms** (334 ms before); such textures arrive after 3.3 s instead of 4.0 s |
 
 For comparison, the same fork runs at about 45 ms (22 fps) on an i9-12900K with
 an RX 7900 XTX and 64 GB.
@@ -68,17 +72,24 @@ What was found on this card, and what is done about it:
 | Title buffers under 16 MiB stayed in the PC's memory, read by the card over PCIe | **fixed** for this PC with `VICTORY_CARD_BUFFERS_MIN_MB=1` (in the NVIDIA profile): 165 to 100 ms |
 | 3 GB was kept for render targets that use about 1.5 GB | `VICTORY_CARD_ROOM_FOR_TARGETS_MB=1900` in the NVIDIA profile |
 | The card's 8 GB is full again with the buffers on it: textures are let go and made again | `VICTORY_TEXTURE_MAX=512` in the NVIDIA profile (the layer lowered its cap only near a full card) |
-| Glass and screens that shaders draw into (a window, a phone) stay black: writes to textures the title placed itself are not mirrored | open |
+| Texture slots waiting for the title's streaming were looked at again only every 16-26 s at 10 fps (the back-off was counted in heap passes, not frames) | `VICTORY_TEXTURE_LOOK_MS=500` in the NVIDIA profile: their arrival noticed after 0.2 s instead of 1.3 s |
+| The submitting thread, the frame's critical path, waits 40-80 ms a frame for one 240-byte fill of constants that a flight's shader may write (`0x992738280`, every run) | next: `VICTORY_PLACED_ORDER=1` lets the card do it in order ([plan](docs/PLAN-NVIDIA.md), F6) |
+| A phone's screen and a window in the opening stay black | open: the cause is not known. Writes to block-compressed textures were the first guess (`VICTORY_BLOCK_TWIN`, kept as a diagnostic); run 14b showed those views were empty shader views |
+| Letting the title run two frames ahead at present (`VICTORY_SUBMIT_FRAMES=2`) | measured, no gain: the title's wait at present went to 0 ms, the frame stayed the same |
 
 What is known to be wrong here:
 
-- After loading, the world stays black or half drawn for a minute or more, and
-  some things never appear: tens of thousands of textures wait to go to the
-  card, which is full, at 0.5-4 fps while the title streams.
+- After loading, textures arrive late: one whose memory the title has not
+  streamed in yet is shown after about 3 s on average, and the opening
+  cutscene runs at 1-5 fps while it loads. Once the memory is there, the
+  layer shows the texture within a frame.
+- Loading screens are blurry with `VICTORY_TEXTURE_MAX=512`, and Lucia's
+  mouth does not move in cutscenes (probably one of the ten compute shaders
+  dropped on this card).
 - Memory: the world takes about 23 GB of private memory. With the default
   10 GB page file a 32 GB PC ran out of commit; set the page file to 32-48 GB.
 - Replaying a captured frame (`victory replay`) hung the card on this PC
-  (`DXGI_ERROR_DEVICE_HUNG`); not yet known why.
+  (`DXGI_ERROR_DEVICE_HUNG`, three driver resets); not yet known why.
 - Recording a frame in the world stops the title for about 40 s.
 - What the 7900 XTX fork lists still applies: flicker of far objects, lighting
   too bright or too dark after walking indoors, late textures while streaming.
@@ -103,8 +114,8 @@ scripts\play-logged.ps1 -Exe <path of your copy's executable>
 `scripts\play-logged.ps1` starts the title with the settings this fork is played
 with (those of `scripts\play.ps1`, the renderer patches, and on an NVIDIA card
 `VICTORY_SHARED_POOL=1`, `VICTORY_PIPELINE_SLOW_WORKERS=5`,
-`VICTORY_CARD_ROOM_FOR_TARGETS_MB=1900`, `VICTORY_CARD_BUFFERS_MIN_MB=1` and
-`VICTORY_TEXTURE_MAX=512`), the Series S
+`VICTORY_CARD_ROOM_FOR_TARGETS_MB=1900`, `VICTORY_CARD_BUFFERS_MIN_MB=1`,
+`VICTORY_TEXTURE_MAX=512` and `VICTORY_TEXTURE_LOOK_MS=500`), the Series S
 profile (1080p, no ray tracing) and the on-screen panel (F3 shows and hides it).
 Before the start it warns when memory is short. Each run writes
 `out\runs\<time>\`: the layer's log, a stats line every two seconds
@@ -168,6 +179,11 @@ described in a comment where it is read.
 |---|---|
 | `VICTORY_SHARED_POOL=1` | Shared buffers up to 1 MiB cut from 64 MiB blocks made resident and mapped once, instead of a resource of their own each (off by default; on in the NVIDIA profile) |
 | `VICTORY_PIPELINE_SLOW_WORKERS=<n>` | How many pipeline workers may make pipelines known to be slow (default a quarter) |
+| `VICTORY_BLOCK_TWIN=1` | Unordered views of placed block-compressed textures write a twin that is copied into the texture before it is read; with diagnostics of where such views are made, read and bound (off; no such view was seen in this title so far) |
+
+`scripts\compare-runs.ps1` also shows how late textures are shown: with their
+memory there, after waiting for it, and the wait split into "memory away" and
+"memory there to upload".
 
 ### Renderer patches (from the 7900 XTX fork; measured there)
 

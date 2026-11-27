@@ -74,8 +74,8 @@ scripts\play-logged.ps1 -Exe C:\Games\CTA6-CL\game_scarlett_master.exe
 ```
 
 The NVIDIA profile in the script turns on what measured as a gain: `VICTORY_SHARED_POOL=1`,
-`VICTORY_PIPELINE_SLOW_WORKERS=5`, `VICTORY_CARD_ROOM_FOR_TARGETS_MB=1900`, `VICTORY_CARD_BUFFERS_MIN_MB=1`
-and `VICTORY_TEXTURE_MAX=512`. Extra switches with `-More @{NAME='value'}`; `-NoCardProfile` turns the
+`VICTORY_PIPELINE_SLOW_WORKERS=5`, `VICTORY_CARD_ROOM_FOR_TARGETS_MB=1900`, `VICTORY_CARD_BUFFERS_MIN_MB=1`,
+`VICTORY_TEXTURE_MAX=512` and `VICTORY_TEXTURE_LOOK_MS=500`. Extra switches with `-More @{NAME='value'}`; `-NoCardProfile` turns the
 profile off; `-Profile <from>,<to>` turns the profiler on (seconds after the start); `-CaptureWorld`
 keeps pictures of world frames. The script warns beforehand when memory or card memory is tight.
 
@@ -108,12 +108,15 @@ each new kind of warning, the state every two minutes and the summary at the end
 
 ### Next three steps
 
-1. **Run 19 (T1, step 0f)**: `VICTORY_TEXTURE_LOOK_MS=500` again, with the fixed measure, against run 18:
-   `scripts\play-logged.ps1 -Exe C:\Games\CTA6-CL\game_scarlett_master.exe -More @{VICTORY_TEXTURE_LOOK_MS='500'}`;
-   the user watches the opening cutscene and stands still.
-2. **Run 16 (V1)**: pictures every 15 frames through the opening cutscene, to find the frames with the
-   phone and the window (V1, "Next"). Not in the same run as 15: the pictures cost frame time.
-3. **K6** and **L1**.
+1. **Run 20 (F6)**: `VICTORY_PLACED_ORDER=1`, standing still; against run `2026-11-27_02-44-04`:
+   `scripts\play-logged.ps1 -Exe C:\Games\CTA6-CL\game_scarlett_master.exe -More @{VICTORY_PLACED_ORDER='1'}`.
+   (Run 19 was done as `2026-11-27_02-44-04`: `VICTORY_TEXTURE_LOOK_MS=500`, now in the profile.)
+2. **V1**: pictures every 15 frames through the opening cutscene, to find the frames with the phone and
+   the window (V1, "Next"), then `VICTORY_DUMP_TARGETS=1` on those frames. Not in a timing run.
+3. **K6** (the profile's settings as defaults for cards up to 8 GB) and **L1** (sharp loading screens);
+   then the review's RAM test `VICTORY_WINDOW_KB=1024` (E1).
+
+A new session starts with **[docs/HANDOVER.md](HANDOVER.md)**.
 
 ---
 
@@ -151,6 +154,7 @@ Cost: a rough guess of the session's work plus the runs the user must do.
 
 | # | ID | Work package | Why now | Cost | Depends on |
 |---|---|---|---|---|---|
+| 0 | **F6** | The submit thread waits 40 to 80 ms a frame for one 240-byte fill at `0x992738280` | the frame's critical path; same cause Kelvaroq fixed | 1 run with `VICTORY_PLACED_ORDER=1`, no code | - |
 | 1 | **T1** | Textures that wait for their memory: 4 s on average (3.4 s streaming, 1.4 s of it noticing) | what the user sees most (late textures, black start) | medium code, 1 or 2 runs | - |
 | 2 | **V1** | Black glass and phone: prove which texture is black (the BC hypothesis was wrong) | visible | 2 runs with captures | - |
 | 3 | **K6** | The profile's settings on by default for small cards, pool blocks in the memory line | no switches needed for other users of this fork | small code, 1 run | - |
@@ -176,6 +180,58 @@ Cost: a rough guess of the session's work plus the runs the user must do.
 ---
 
 ## 4. Open work packages
+
+### F6: The submit thread waits for one 240-byte fill every frame (from the independent review)
+
+- **Source**: an independent review of this repository and its runs (2026-11-27, Dutch, the user's
+  `Downloads\VIctory-codeonderzoek.md`; read only, nothing built or run), its point 6.
+- **Measured (verified here)**: the line `waited for flights, per frame: <ms> ms in <n> waits for a fill of
+  upload memory +0xf0 (last at 0x992738280), in shader writes declared over 0x992738280+0xbd0` names **the
+  same address in every run** (1155 lines in run 02-44-04, 365 in run 13, 125 in run 18), and in run
+  02-44-04 about 1100 of 2060 frame lines waited **40 to 80 ms** a frame for it. A second, smaller one:
+  `+0xb0` at `0x97ae2f780`/`0x97aeff540`. So the submit thread (about 90 ms of work, the frame's critical
+  path, P1) stands still for a large part of each frame because 240 bytes it copies at submission lie in
+  a range a shader of a flight in the air declares it writes.
+- **Kelvaroq found the same** (its `documentation.md`, patches 0038 to 0040): "the submit thread waits
+  for the card about 214 ms a frame, the reason logged is 100% a fill of table constants re-reading title
+  memory". Its fix: table constants read on the card from the host copy, in queue order (Kelvaroq's
+  `DIRECT_CONSTANTS`), and a fill wait only for the 64 KiB block a flight really changed (`FILL_WAIT`).
+- **Read first**: where the line is written and what "a fill of upload memory" is (`crates/victory-gpu/src/host.rs`,
+  the review points at around line 2153, and `shadow.rs` around 1788); what writes `0x992738280..+0xbd0`
+  (a shader's declared write range: by shader, the line says nothing); and whether those 240 bytes are
+  ever really written by that shader (declared is not written).
+- **Approach**: (1) log producer (the shader and its declared range), consumer (the fill), fence, and
+  whether the bytes changed; (2) if the shader does not write those bytes: narrow the declared range or
+  compare after the flight instead of waiting; if it does: let the card read them from the host copy in
+  queue order instead of the CPU copying them (Kelvaroq 0038), behind a switch. Test byte equality.
+- **Done when**: the wait for that fill near 0 ms and ms/frame lower beyond the spread.
+- **Read (2026-11-27): the layer has a switch for exactly this.** The profile has `VICTORY_CARD_STEPS=2`
+  (`crates/victory-gpu/src/host/card_steps.rs`): fills and copies that flights may still write are done on
+  the card in front of the submission instead of the CPU waiting. Our blame line ends "not done on the card:
+  a copy at its place in a list writes what it reads, or reads or writes what it writes" (`BEHIND_PLACED`):
+  `plan` refuses the whole submission because a copy that its list does on the card (`Step::Placed`) touches
+  the bytes. `card_steps.rs` `placed_order` describes our case word for word: "The fills of constant
+  buffers read the title's ring, and one copy of a few hundred bytes a frame writes into it at its place in
+  a list. The whole submission was refused for it, and stood 40 to 60 ms until the flights had landed (run
+  n19)." With `VICTORY_PLACED_ORDER=1` (off by default: "the case did not come up once in runs submit-1 to
+  submit-3, so it has only its tests behind it") such a copy is only in the way when a taken step stands
+  behind it, and then the submission is cut behind the copy's list (`cut_for`).
+- **Run 20**: the profile plus `-More @{VICTORY_PLACED_ORDER='1'}`, standing still at the usual place.
+  Compare with run `2026-11-27_02-44-04` (the profile with `VICTORY_TEXTURE_LOOK_MS=500`): the blame line's
+  fill wait, "steps done on the card", the submit thread's work and wait, ms/frame and p95; and the
+  picture (a wrong order would show as flicker or wrong constants).
+
+### Other points of the independent review (2026-11-27)
+
+| Point | What | Here |
+|---|---|---|
+| RAM 1 | 3,296 MiB of "windows outside buffers" (799, nearly all held by lists or the heap pass); 3,140 MiB of title memory under them, 2,226 MiB ever copied | try `VICTORY_WINDOW_KB=1024` against the 4096 default, then `VICTORY_WINDOW_TAILS=1` (E1); one change a run |
+| VRAM 2 | 175 MiB of host copies of placed textures whose title memory is unmapped and no slot shows | free them after their last fence (code; D1/E1) |
+| T1 3 | stamps per slot: first draw that uses it, memory there, upload, first present | partly done (0d/0e); the first-draw stamp is not |
+| V1 4 | follow one black surface's producing pass; a comparable pair: `out\runs\2026-11-26_22-12-08\frames\frame-2048.png` and `2026-11-26_22-41-09\frames\frame-2048.png`, the second with a bright rectangle over part of the window | V1 "Next" (captures) |
+| Pools 5 | scratch 426 MiB, 212 spare | trim by pressure, later |
+| Measuring | `compare-runs.ps1` filters CSV memory only by the time window: without one, its memory medians include menus while its frame times are world only; its p95 is of 5-s interval means; `watch-run.ps1` reads 400 lines for its state | fix the CSV filter (by world phase) next time the script is touched |
+| Descriptors | 298,869 shapes of placed views kept | watch for growth, no action yet |
 
 ### S1: The slowdown after the upstream merge (closed)
 
@@ -424,6 +480,10 @@ Cost: a rough guess of the session's work plus the runs the user must do.
      noticing its arrival (about 1.4 s of it). Next for T1:
      - repeat run 15's `VICTORY_TEXTURE_LOOK_MS=500` with the fixed measure: the noticing part (1.4 s)
        should drop to well under 0.5 s;
+     - **done by the user as run `2026-11-27_02-44-04`** (`VICTORY_TEXTURE_LOOK_MS=500`, against run 18,
+       whole runs): memory noticed late 1346 → **213 ms**, memory away 3380 → **612 ms**, textures that
+       waited shown after 4.0 → 3.3 s, world median 121 → 103 ms, p95 334 → **122 ms**. Into the NVIDIA
+       profile (2026-11-27).
      - the game's streaming: whether reads wait on the layer's DirectStorage workers
        (`crates/victory-hle/src/modules/dstorage.rs`, 16 workers) or on the disk; the frame lines of
        `victory_hle::modules::dstorage` in the log first.
