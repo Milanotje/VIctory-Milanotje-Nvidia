@@ -1,6 +1,7 @@
 # Plan: VIctory on NVIDIA (RTX 3070, 8 GB): work packages
 
-Updated on 2026-11-26 after five runs and a frame capture. Each work package (WP) is written so that a new
+Updated on 2026-11-27 after twelve runs, a frame capture and the merge of upstream (Belobug/VIctory-Belobug-AMD
+`a-publier`, 4eb6cfd). Each work package (WP) is written so that a new
 Claude Opus session can carry it out on its own: the goal, what was measured, where it is in the code, the
 approach, how to measure it and when it is done. Section 2 gives the state of each package.
 
@@ -51,10 +52,16 @@ Open a new session in this folder and paste:
 7. **Git**: the user works on the branch `a-publier`; do not make a new branch unless asked. Name and
    email are set for this repo. One commit per work package, with the measurement in the message; commit
    and push only when the user asks. In Windows PowerShell `git commit -F -` does not work: write the
-   message to a file and use `-F <file>`.
+   message to a file and use `-F <file>`. The fork's origin is the remote `upstream`
+   (`https://github.com/Belobug/VIctory-Belobug-AMD`, branch `a-publier`): to sync, `git fetch upstream`,
+   `git merge --no-ff upstream/a-publier`, test, and then rule 9.
 8. Caches are in `%LOCALAPPDATA%\victory\cache\` (`shaders`, `pipelines`, `images`); the config in
    `victory.toml` (git-ignored, points to `C:\Games\CTA6-CL`). The frame capture is in
    `C:\victory-capture\capture-1`.
+9. **After a merge or a change of the translator** (`TRANSLATOR_VERSION` in `crates/victory-shader/src/lib.rs`,
+   or a switch from rule 6): run `target\diag\victory.exe shaders C:\Games\CTA6-CL\shaders.rpf` (about 3
+   minutes; 25,694 shaders, 195 of which do not translate, as before) before the next run. The pipelines
+   are then made again during that run, so its timing does not count; compare the run after it.
 
 ### How the user starts a run
 
@@ -113,7 +120,12 @@ A world frame is a frame line with 500 draws or more and `being made 0`. The mos
 | 8 | 22:41 | `VICTORY_CARD_BUFFERS_MIN_MB=1` | **100 ms (10.0 fps), p95 102** | card 110 to 56 ms a frame; card memory 7.9 GB, over the budget |
 | 9 | 22:50 | `VICTORY_LEVELS_ON_DEMAND=1` | 2 to 3 fps | **worse**: card memory 8.7 GB against a budget of 6.9 GB, textures missing; do not use |
 | 10 | 22:56 | `VICTORY_TEXTURE_ROOM_PERCENT=80` | 100 ms | textures wait, room and characters black; do not use |
-| 11 | 23:03 | `VICTORY_TEXTURE_MAX=512` | **97 ms (10.3 fps), p95 104** | textures load, no textures let go, card 7.5 GB; in the profile |
+| 11 | 23:03 | `VICTORY_TEXTURE_MAX=512` | **97 ms (10.3 fps), p95 104** while standing still (`summary.txt` over all world frames: 101 ms) | textures load, no textures let go, card 7.5 GB; in the profile |
+| 11b to 11e | 23:28, 23:38, 00:23, 00:28 | the same as run 11 (to look at the cutscene and the places the user noted) | 108.2, 112.3, -, **93.7 ms** (`summary.txt`, all world frames) | the spread with unchanged settings: **94 to 112 ms**. Loading screens blurry (L1), mouth does not move (M1), phone black (V1) |
+| 12 | 01:27 | after the upstream merge (translator version 2, shader cache rebuilt); `VICTORY_BLOCK_TWIN=1` | **125.8 ms (7.9 fps), p95 226** over 21 frame lines | **slower** (S1): against 11e "on the GPU" 30.7 to 50.1 ms, card 96% busy. The block twin never acted (V1): the phone stays black |
+
+The times are local (UTC+1), as in the folder names under `out\runs\`; runs 1 to 11c were on 2026-11-26,
+11d to 12 on 2026-11-27 (run 11e: `2026-11-27_00-28-15`, run 12: `2026-11-27_01-27-42`).
 
 For comparison: on the RX 7900 XTX with the i9-12900K the fork reaches about 45 ms (22 fps).
 
@@ -124,17 +136,21 @@ For comparison: on the RX 7900 XTX with the i9-12900K the fork reaches about 45 
   `VICTORY_PIPELINE_SLOW_WORKERS` and the driver cache (C1) help.
 - **The waiting on the processor side is mostly gone** thanks to the pool for small buffers (F1): in run 3
   the layer waited 250 ms a second for residency and 139 ms for mapping.
-- **The card is now the limit**: 94% busy, about 112 to 130 ms a frame (about 36 ms on the 24 GB card).
-  Guess: shaders that read the game's buffers from the PC's memory over PCIe, because on cards up to 12 GB
-  the layer only puts buffers of 16 MB and more in card memory (K2 measures this; K3 step 1 confirmed it in
-  run 8).
+- **The card is the limit**: 96 to 97% busy. Before run 8 about 112 to 130 ms a frame on the card (about
+  36 ms on the 24 GB card), because shaders read the game's buffers from the PC's memory over PCIe; with
+  `VICTORY_CARD_BUFFERS_MIN_MB=1` (K3, run 8) about 56 ms, and 31 ms in run 11e. The frame is now about
+  95 to 110 ms: roughly 40 ms preparing, 30 ms on the GPU and 30 ms copying back.
+- **After the upstream merge (run 12)** the world took 126 ms, with 50 ms on the GPU. One run; it may be
+  the merge, the newly made pipelines, or the spread (S1).
+- **The black phone and window (V1)** are not fixed yet: the views the game writes them through carry no
+  address where the layer looks for one.
 - **The black and slow start** comes from the texture queue: a minute and a half after the start over
   26,000, the oldest 71 frames old. The card is full (textures wait for room) and at 0.5 to 4 fps few
   frames go by each second (T1, K4).
 - **Memory**: with the larger pagefile the commit limit is 63.9 GB; the game uses about 23 GB. Free RAM
   stays around 3 GB (E1).
 
-### What stays missing from the picture (measured in runs 3 to 5)
+### What stays missing from the picture (measured in runs 3 to 5, the same in run 12)
 
 | What | Count | WP |
 |---|---|---|
@@ -179,11 +195,13 @@ For comparison: on the RX 7900 XTX with the i9-12900K the fork reaches about 45 
 | **T1** | The black start: the texture queue while loading | **new**, open | K4 |
 | **L1** | Loading screens blurry through `VICTORY_TEXTURE_MAX=512` (confirmed: run 8 against run 11) | new, open: let the limit apply to the world only | - |
 | **M1** | Lucia's mouth does not move (facial animation) | new, open: probably one of the ten dropped compute shaders (G1, G2) | G1, G2 |
-| **V1** | Black glass and black screens: shader writes to textures the game placed itself are lost | **built** (`VICTORY_BLOCK_TWIN=1`, `crates/victory-gpu/src/blocktwin.rs`), the test without the game passes; not yet judged in the game | - |
+| **V1** | Black glass and black screens: shader writes to textures the game placed itself are lost | **built, does not act yet** (`VICTORY_BLOCK_TWIN=1`, `crates/victory-gpu/src/blocktwin.rs`): the test without the game passes, but in run 12 every such view had address 0 and an SRV-shaped description, so no twin was made. Next: find the address (V1, "After run 12") | - |
+| **S1** | The slowdown after the upstream merge (run 12: 126 ms against 94 to 112) | **new**, open: run 13 to confirm first | - |
 
-**Order from now on**: V1 (run 12) → K6 → T1 → L1 → K2 diagnosis (with permission) → K3 step 2 → K5 → G2 →
-G1 → M1 → F2 (new approach) → D1 → E1 → A3 → the rest. Reason: the card is the limit, and the black start
-and black screens are what the user sees most.
+**Order from now on**: S1 run 13 (confirm or rule out the slowdown; no code change) → V1 step "find the
+address" (diagnostic logging, run 14) → K6 → L1 → T1 → K2 diagnosis (with permission) → K3 step 2 → K5 →
+G2 → G1 → M1 → F2 (new approach) → D1 → E1 → A3 → the rest. Reason: a slowdown must be understood before
+other timings mean anything; the black screens are what the user sees most.
 
 ---
 
@@ -387,6 +405,51 @@ translations without the game.
   3. Behind a switch, off at first; the user judges the picture in those two shots.
 - **Done when**: the glass and the phone in the cutscene show something, and the warning disappears or is
   only given for textures nobody reads.
+- **After run 12 (2026-11-27)**: the phone stayed black (the user looked). `blocktwin.rs` logged nothing:
+  no twin was made. **Measured**: the warning `placed unordered texture view not mirrored` came more than
+  4096 times (`times=4096` at 01:29:40), for BC1/BC7 textures of 32x128 to 1024x1024 (formats 71, 72, 98,
+  99), **every time with `address=0x0`**. The view words are always `[<format>, 4, 5768, 0, 0, 15, 0, 0, 0,
+  0]`: that is the shape of a shader resource view (5768 = `0x1688`, the default component mapping; word 4
+  the first level, word 5 the number of levels, as `placed_texture` reads them), not of a D3D12 UAV
+  description. Two mistakes follow:
+  1. `block_twin_view` reads the level from word 2 through `uav_desc` (`MipSlice` = 5768), so even with an
+     address no level would fit. The level is probably word 4.
+  2. `crate::resource::texture_at(0, ...)` finds nothing. Where the real address comes from is **unknown**.
+     Guesses: the game makes the descriptor once as a template (method `0x238`, `descriptor.rs`
+     `create_placed_uav`) and writes the address into its copy in the heap itself, which renderer port 2
+     sees as a view record (`descriptor.rs` `placed_of`: shape plus address); or the address is in words
+     12 to 15 of the description (the warning prints only words 0 to 9 and 10/11).
+- **Next (find the address)**, a diagnostic run with `VICTORY_BLOCK_TWIN=1`:
+  1. Log the whole description (16 words), the handle, the caller (`crash.rs` `locate`) and the heap slot
+     for the first such views in `create_placed_uav`, and in `descriptor/host.rs` `make` whether the view
+     came from `create_placed_uav` or from a record (`placed_of`), with its address.
+  2. Read whether the same slots are later written with an address (port 2's "view record ... made now"
+     lines name slots and writers; 33 such lines in run 12).
+  3. Then fix `block_twin_view`: the level from word 4, the address from wherever step 1 shows, and a test
+     with the real word layout `[71, 4, 5768, 0, level, 15, ...]` next to the existing one.
+  4. Run: the user watches the opening cutscene again (window and phone).
+
+### S1: The slowdown after the upstream merge
+
+- **Measured (run 12 against run 11e, `compare-runs.ps1`)**: world median 93.7 to 125.8 ms (+34%), p95 120
+  to 226 ms; "on the GPU" 30.7 to 50.1 ms (+63%); preparing 42.1 to 49.7 ms; copying back 30.6 to 38.8 ms;
+  the submitting thread waits for the card 29.2 to 52.1 ms; card busy 97 and 96%; draws the same (4350).
+  No pipelines were being made in the last two minutes (`being made 0`), and the frame lines were steady
+  at 112 to 130 ms.
+- **But**: run 12 is one run of 21 frame lines, the first after the shader cache was rebuilt, and runs
+  with unchanged settings spread from 94 to 112 ms (runs 11 to 11e). The block twin did nothing in run 12.
+- **Read**: what the merge changed that runs on this card: the translator (PR #324: `getDimensions` is no
+  longer reused in `crates/victory-shader/src/emit/bitcode/opt.rs`; small), port 2 sync parts and fallback
+  counters (#354), the HUD's memory query (#348), the stack walk (#343), and others listed in the merge
+  commit `aaf0f31`.
+- **Approach**:
+  1. **Run 13**: the same command as run 12 but without `VICTORY_BLOCK_TWIN`, standing still at the same
+     place for two minutes. Compare with run 11e and run 12.
+  2. Back near 94 to 112 ms: run 12 was the spread or the pipelines being made; S1 is closed.
+  3. Still about 125 ms: build the commit before the merge (`aaf0f31^1`, in a git worktree, its own
+     `target`), make its shader cache (`victory shaders`), and run it once more at the same place. If that
+     is fast, bisect the merge's PRs (one build and one run each; ask the user, each costs a run).
+- **Done when**: the cause is known, or the slowdown is shown to be the spread.
 
 ### L1: Blurry loading screens
 
@@ -751,6 +814,8 @@ frame that are made again, and the 174 ms the game waits at present.
 | `a texture picked by index changed after its upload with nothing to tell of it` | 200 | `crates/victory-gpu/src/draw.rs` | Which writer this misses |
 | `unordered buffer view not on an element of its host copy` and `buffer view not on an element` | 2 | `descriptor/host.rs` | Low |
 | `a GPU address above 40 bits` | 1 | `resource.rs` | Low |
+| `method not implemented object="command queue" slot=0xb8 caller="+0x24900a5"` (run 12, just before the game closed) | 1 | `crates/victory-gpu/src/queue.rs` | Look at what the game passes; probably part of shutting down |
+| `method not implemented object="pipeline state" slot=0x58` and `object="command list" slot=0x1a8` (run 12, while loading) | 1 each | `object.rs`, `list.rs` | Find out what they are; check older runs' logs for them |
 
 ### H1: PS4 and PS5 controller directly
 
@@ -769,13 +834,14 @@ frame that are made again, and the 174 ms the game waits at present.
   still. Always use the same place (the first place after the intro, as in runs 3 to 5).
 - **Keeping the game off** while a session runs `victory replay`.
 - **Judging the picture** for V1, L1, D2, G1 and T1.
-- **Permission** before anything is committed or pushed.
+- **Permission** before anything is committed or pushed. The user pushes.
 
 ## 5. Next three steps
 
-1. **Run 12**: V1 with `-More @{VICTORY_BLOCK_TWIN='1'}`; the user looks at the window and the phone in the
-   opening cutscene. The shader cache is cold after the upstream merge of 2026-11-27 (translator version
-   2): run `victory shaders C:\Games\CTA6-CL\shaders.rpf` first.
-2. **K6**: the pool and the profile's settings on by default in the code for cards up to 8 GB
-   (`shadow.rs` `default_card_limits_mb`).
-3. **L1** (sharp loading screens) and **T1** point 4 (textures waiting for the game's streaming).
+1. **Run 13 (S1)**: no code change, no extra switches; the shader cache is already rebuilt and the
+   pipelines are in the library since run 12:
+   `scripts\play-logged.ps1 -Exe C:\Games\CTA6-CL\game_scarlett_master.exe`. Stand still at the usual
+   place for two minutes, then compare with run 11e and run 12.
+2. **V1, find the address**: the diagnostic logging and the level fix from V1 "Next", then a run in which
+   the user watches the opening cutscene.
+3. **K6** (the profile's settings on by default for cards up to 8 GB) and **L1** (sharp loading screens).
