@@ -4386,6 +4386,14 @@ impl RecordHash {
 
 fn readable(list: &HostList, kind: ResourceType, view: &View) {
     const UNORDERED_ACCESS: u32 = 0x8;
+    // A shader writes a block-compressed texture the title placed: through
+    // its twin, which stays in the unordered access state (`crate::blocktwin`).
+    if kind == ResourceType::Uav
+        && let Some((texture, level)) = crate::descriptor::host::block_twin_view(view)
+    {
+        crate::blocktwin::written(list, texture, level);
+        return;
+    }
     let placed = crate::descriptor::host::placed_texture(view);
     let view = placed.as_ref().unwrap_or(view);
     // Buffer views read title memory: their range is copied at submission;
@@ -4410,6 +4418,10 @@ fn readable(list: &HostList, kind: ResourceType, view: &View) {
     }
     match (view, kind) {
         (View::Shader(resource, _), ResourceType::Srv) => {
+            // What shaders wrote into its block twin, first (`crate::blocktwin`).
+            if crate::blocktwin::on() {
+                crate::blocktwin::flush(list, *resource as This);
+            }
             // A view the title placed, in another format, in the memory of
             // a texture the host writes: that texture's texels, copied on
             // the host (title memory does not have them).

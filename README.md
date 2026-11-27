@@ -16,7 +16,7 @@ A stable 30 fps without ray tracing, then as high a frame rate as the PC allows:
 first on an RTX 3070 (8 GB) with 32 GB of RAM, by finding what costs more on an
 NVIDIA card and a smaller PC than on the 24 GB AMD card the fork was built on,
 and changing that. The work packages, what was measured and what is next are in
-**[docs/PLAN-NVIDIA.md](docs/PLAN-NVIDIA.md)** (in Dutch).
+**[docs/PLAN-NVIDIA.md](docs/PLAN-NVIDIA.md)**.
 
 ## Where it stands (2026-11-26)
 
@@ -127,7 +127,7 @@ are local, to measure while standing still):
 scripts\compare-runs.ps1 out\runs\<a> out\runs\<b> -From2 22:00:10 -To2 22:02:10
 ```
 
-`scripts\meekijker.ps1` follows a run's log and reports new kinds of warnings,
+`scripts\watch-run.ps1` follows a run's log and reports new kinds of warnings,
 a summary every two minutes and the end.
 
 `scripts\play.ps1` still works as in the 7900 XTX fork. For PC FSR 4.1.2 at 4K

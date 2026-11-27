@@ -4509,6 +4509,23 @@ fn make_twinned(
                 return make(&view, at);
             }
             const BUFFER: u32 = 1;
+            // Of a block-compressed texture: the view writes its twin
+            // (`crate::blocktwin`, `VICTORY_BLOCK_TWIN=1`).
+            if let Some((this, level)) = block_twin_view(view)
+                && let Some(twin) = crate::blocktwin::twin_for(this, resource)
+                && level < twin.levels
+            {
+                let desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+                    Format: twin.format,
+                    ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
+                    Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                        Texture2D: D3D12_TEX2D_UAV { MipSlice: level, PlaneSlice: 0 },
+                    },
+                };
+                // SAFETY: a live texture and a slot of our heap.
+                unsafe { device.CreateUnorderedAccessView(&twin.texture, None::<&ID3D12Resource>, Some(&desc), at) };
+                return Some(Some(twin.texture.clone()));
+            }
             if resource[0] != BUFFER {
                 // shortcut: unordered access to a texture the title placed
                 // itself is not mirrored; give it a resource as shader
@@ -4913,6 +4930,32 @@ fn same_placed_texture(a: &View, b: &View) -> bool {
         }
         _ => false,
     }
+}
+
+/// An unordered access view of a block-compressed 2D texture the title placed
+/// in memory itself, with `VICTORY_BLOCK_TWIN=1` (`crate::blocktwin`): the
+/// title texture (made on first use) and the level the view writes.
+pub(crate) fn block_twin_view(view: &View) -> Option<(crate::object::This, u32)> {
+    const BUFFER: u32 = 1;
+    if !crate::blocktwin::on() {
+        return None;
+    }
+    let View::Placed(true, resource, desc) = view else {
+        return None;
+    };
+    if resource[0] == BUFFER || crate::blocktwin::block_format(resource[8]).is_none() {
+        return None;
+    }
+    let words: &[u32; 10] = desc[..10].try_into().ok()?;
+    let uav = uav_desc(words);
+    if uav.ViewDimension != D3D12_UAV_DIMENSION_TEXTURE2D {
+        return None;
+    }
+    // SAFETY: the member the dimension says.
+    let level = unsafe { uav.Anonymous.Texture2D.MipSlice };
+    let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
+    let texture = crate::resource::texture_at(address, resource)?;
+    Some((texture, level))
 }
 
 /// A shader view of a texture the title placed in memory itself, as a view
