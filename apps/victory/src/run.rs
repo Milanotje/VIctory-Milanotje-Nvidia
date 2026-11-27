@@ -57,6 +57,19 @@ pub fn run(
     // A title that relaunched itself: the old process must be gone first.
     victory_hle::modules::lifecycle::wait_for_previous();
     let cfg = victory_core::Config::load()?;
+    // DLSS (`VICTORY_DLSS=1`, `VICTORY_STREAMLINE_DIR`): Streamline is loaded
+    // before anything of the title or the host GPU, and fails soft.
+    #[cfg(windows)]
+    let dlss = {
+        let asked = victory_hle::streamline::Asked::from_env().map_err(anyhow::Error::msg)?;
+        let available = victory_hle::streamline::init(&asked);
+        if asked.dlss {
+            println!("upscaling      DLSS {}", if available.dlss { "on" } else { "asked, not available (see the log)" });
+        }
+        available.dlss
+    };
+    #[cfg(not(windows))]
+    let dlss = false;
     let fsr = fsr_4k::FsrPreset::requested()?;
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let mut prepared = victory_loader::prepare(&original)?;
@@ -84,6 +97,16 @@ pub fn run(
         let cache = cfg.cache_subdir(&format!("images/fsr-{}-4k-sdr", preset.name()))?;
         victory_loader::load(&prepared, &cache)?
     } else {
+        // AMD's PC upscaler in place of the console library, at any profile
+        // when its folder is named (after Spaghetih/victory-sley-fork b3c5098:
+        // GPU 158 to 32-42 ms a frame on an RTX 4070 Ti, Series S). The
+        // console's runs as translated shaders on the card.
+        // (Not with DLSS: that takes the title's upscalings itself.)
+        if !dlss && let Some(dir) = cfg.fidelityfx_dir.as_deref() {
+            victory_hle::modules::fidelityfx::use_host_dir(dir)
+                .map_err(anyhow::Error::msg)
+                .with_context(|| format!("loading the PC FSR upscaler from {}", dir.display()))?;
+        }
         victory_loader::load(&prepared, &images)?
     };
     // The program is mapped from the copy `load` wrote: the file's bytes
@@ -184,6 +207,10 @@ pub fn run(
         show(name, dll.bind_imports(&with_dlls, policy)?);
     }
     let exe_name = exe.file_name().unwrap_or_default().to_string_lossy();
+    // The title's FidelityFX calls go through ours when DLSS is on (bound as
+    // before otherwise).
+    #[cfg(windows)]
+    let with_dlls = victory_hle::modules::fidelityfx_dlss::Interpose { inner: &with_dlls };
     show(&exe_name, image.bind_imports(&with_dlls, policy)?);
     if execute {
         let size = image.info().size_of_image as usize;

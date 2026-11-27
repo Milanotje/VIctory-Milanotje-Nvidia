@@ -154,6 +154,13 @@ FSR 3.1 it offers is used in its place and the log says so; its picture differs
 from FSR 4's. Where it offers neither, the run stops before the title starts
 and names the versions that were offered.
 
+With the folder set, the PC upscaler also serves the title at any other
+profile (Series S included), in place of the console library that otherwise
+runs as translated shaders on the card. On an RTX 4070 Ti the sley fork
+measured the card's time a frame going from 158 to 32-42 ms this way; on this
+fork's RTX 3070 it is not measured yet ([plan](docs/PLAN-NVIDIA.md), A1). On an
+NVIDIA card AMD's SDK offers FSR 3.1, which bands around lights.
+
 `scripts\play.ps1` requests light device removal diagnostics (DRED) by default
 with `-Build diag`. DRED needs `--features diagnostics`; for a release binary
 built with that feature, ask for it with

@@ -10,6 +10,13 @@
 # -NoCardProfile  leave out the settings this PC's card gets (docs/PLAN-NVIDIA.md, B2)
 # -CaptureWorld   also saves pictures through the world's first minutes (every 8th frame, VICTORY_CAPTURE_WORLD):
 #                 to compare a cutscene between runs; costs some time a frame, so not for timing runs
+# -Dlss           DLSS in place of the title's upscaler (VICTORY_DLSS=1), with NVIDIA's Streamline files from
+#                 -StreamlineDir (default Documents\streamline; docs/PLAN-NVIDIA.md, A5)
+# -TextureStore   keeps the larger levels of streamed textures between runs (VICTORY_TEXTURE_STORE, in
+#                 %LOCALAPPDATA%\victory\texstore, at most 512 MB of them in memory): a texture seen in an earlier
+#                 run is shown whole at once. The first run fills it.
+# -NoWarm         skip `victory warm --used` before the start (it makes the pipelines earlier runs used, so that
+#                 none is made while the title runs; quick when they are all made already)
 # Before the start it checks memory and warns (it does not stop) when the run is likely to run short.
 # Each run gets a folder of its own under out\runs\ (git-ignored):
 #   victory.log   what the layer says (frame-rate lines, warnings, errors)
@@ -27,7 +34,11 @@ param(
     [hashtable]$More = @{},
     [string]$Profile,
     [switch]$NoCardProfile,
-    [switch]$CaptureWorld
+    [switch]$CaptureWorld,
+    [switch]$Dlss,
+    [string]$StreamlineDir = (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'streamline'),
+    [switch]$TextureStore,
+    [switch]$NoWarm
 )
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $victory = Join-Path $root 'target\diag\victory.exe'
@@ -84,6 +95,15 @@ if (-not $NoCardProfile -and $cardName -match 'NVIDIA') {
 }
 foreach ($k in $cardProfile.Keys) { $settings[$k] = $cardProfile[$k] }
 if ($CaptureWorld) { $settings.VICTORY_CAPTURE_WORLD = '1' }
+if ($Dlss) {
+    if (-not (Test-Path (Join-Path $StreamlineDir 'sl.interposer.dll'))) { Write-Host "No sl.interposer.dll in $StreamlineDir (-StreamlineDir)."; exit 1 }
+    $settings.VICTORY_DLSS = '1'
+    $settings.VICTORY_STREAMLINE_DIR = $StreamlineDir
+}
+if ($TextureStore) {
+    $settings.VICTORY_TEXTURE_STORE = Join-Path $env:LOCALAPPDATA 'victory\texstore'
+    $settings.VICTORY_TEXTURE_STORE_KEPT_MB = '512'
+}
 if ($Profile) {
     $parts = $Profile -split ','
     if ($parts.Count -ne 2) { Write-Host "-Profile wants <from>,<to> in seconds, e.g. 600,660"; exit 1 }
@@ -144,6 +164,12 @@ $crashes = Join-Path $env:LOCALAPPDATA 'victory\data\crashes.log'
 $crashesBefore = if (Test-Path $crashes) { (Get-Item $crashes).Length } else { 0 }
 
 Write-Host "Run folder: $run"
+# The pipelines earlier runs used, made before the title starts (none is then made while it runs; a run
+# after a translator change otherwise spends minutes making them, run 34).
+if (-not $NoWarm) {
+    Write-Host 'Making the pipelines earlier runs used (victory warm --used)...'
+    & $victory warm --used 2>&1 | Select-Object -Last 2 | ForEach-Object { Write-Host "  $_" }
+}
 Write-Host "Starting the title ($Console, 1080p, no ray tracing). Close its window to end the run."
 $arguments = @('run', "`"$Exe`"", '--execute', '--console', $Console)
 $p = Start-Process -FilePath $victory -ArgumentList $arguments -WorkingDirectory $root -NoNewWindow -PassThru `

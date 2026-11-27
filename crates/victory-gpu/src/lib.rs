@@ -99,6 +99,8 @@ mod switch;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod ab;
 #[cfg(windows)]
+pub mod streamline;
+#[cfg(windows)]
 mod tdr;
 #[cfg(windows)]
 mod texture;

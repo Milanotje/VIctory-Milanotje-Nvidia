@@ -1,7 +1,7 @@
 //! `amd_fidelityfx_loader_xbox.dll`: AMD FidelityFX's API, served by the
 //! host's PC build of it on the host GPU when the user names a folder that
-//! holds one (`VICTORY_FIDELITYFX_DIR`) and selects a 4K FSR profile.
-//! Other profiles keep the title's own console DLLs.
+//! holds one (`VICTORY_FIDELITYFX_DIR`), at any profile (with `-Fsr4K` also
+//! at 4K). Without the folder the title keeps its own console DLLs.
 //!
 //! Both builds have the same API (the FidelityFX SDK's, MIT): five functions
 //! over chains of descriptions, each starting with a type id and the next
@@ -730,6 +730,34 @@ fn record_dispatch(
         // SAFETY: a live texture.
         unsafe { t.GetDesc() }.Format.0
     }).collect::<Vec<_>>(), "FidelityFX: first upscaling, host formats of its textures");
+    // What the title passes besides the resources, for the first twenty
+    // upscalings and every 600th after (after Spaghetih/victory-sley-fork
+    // b3c5098): artefacts around moving things point at jitter or vectors.
+    static SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let seen = SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if seen < 20 || seen.is_multiple_of(600) {
+        let s = &dispatch.settings;
+        let f = |i: usize| f32::from_bits(s[i]);
+        tracing::info!(
+            seen, jitter = ?dispatch.jitter, mv_scale = ?dispatch.motion_scale,
+            render = ?dispatch.render_size, upscale = ?dispatch.upscale_size,
+            sharpening = ?(s[0], f(1)), frame_ms = f(2), pre_exposure = f(3), reset = s[4],
+            camera = ?(f(5), f(6), f(7), f(8)), flags = format_args!("{:#x}", s[9]),
+            descriptions = ?dispatch.resources.iter().map(|x| (x.description, x.state)).collect::<Vec<_>>(),
+            "FidelityFX: an upscaling's values"
+        );
+    }
+    // Sharpening (RCAS) at `VICTORY_FFX_SHARPNESS` (0 to 1): the title turns
+    // it off, which leaves FSR 3's picture soft (sley c8f0028).
+    if let Some(k) = std::env::var("VICTORY_FFX_SHARPNESS").ok().and_then(|v| v.trim().parse::<f32>().ok()) {
+        let k = k.clamp(0.0, 1.0);
+        dispatch.settings[0] = u32::from(k > 0.0);
+        dispatch.settings[1] = k.to_bits();
+    }
+    // Experiment: motion vectors scaled by `VICTORY_FFX_MV_SCALE` (sley b3c5098).
+    if let Some(k) = std::env::var("VICTORY_FFX_MV_SCALE").ok().and_then(|v| v.trim().parse::<f32>().ok()) {
+        dispatch.motion_scale = dispatch.motion_scale.map(|m| m * k);
+    }
     dispatch.list = list.commands().as_raw();
     // SAFETY: the PC dispatch on host objects. The context is live and locked.
     let code = unsafe { (host.dispatch)(context, &raw mut dispatch.header) };

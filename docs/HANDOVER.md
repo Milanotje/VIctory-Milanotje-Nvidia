@@ -1,9 +1,8 @@
-# Handover: where the NVIDIA work stands (2026-11-27)
+# Handover: where the NVIDIA work stands (2026-11-27, afternoon)
 
 For a new session (or a new person) picking up this fork. Read this first, then
-[PLAN-NVIDIA.md](PLAN-NVIDIA.md) sections 0, 1 and 3. The plan has every measurement and
-work package in detail; this page is the short version and the practical knowledge that
-is not in the code.
+[PLAN-NVIDIA.md](PLAN-NVIDIA.md) sections 0 to 2 and the work package you are given. The plan was
+rewritten from scratch on 2026-11-27; its earlier history is in git (`git show 2218b60:docs/PLAN-NVIDIA.md`).
 
 ## The setup
 
@@ -13,74 +12,62 @@ is not in the code.
 - The game: `C:\Games\CTA6-CL\game_scarlett_master.exe` (`victory.toml` points there, git-ignored).
 - The PC: Ryzen 7 5800X, 32 GB RAM (pagefile 32-48 GB), RTX 3070 8 GB, driver 621.40, 1080p.
 - Build: `cargo build --locked --profile diag -p victory --features diagnostics` (about 1 minute,
-  `target\diag\victory.exe`). Shader cache rebuilt for translator version 3 on 2026-11-27
-  (`target\diag\victory.exe shaders`, 3 minutes).
-- Other material, outside the repository: a second NVIDIA fork, Kelvaroq, cloned to
-  `C:\Users\milan\Documents\kelvaroq` (65 patches on `fxceless/victory-fork`; its ideas are compared
-  in the plan, "Ideas from Kelvaroq"); a third, trustno1-coder/VIctory-NVIDIA (foxhound base, its history
-  merges many forks), cloned to `C:\Users\milan\Documents\trustno1` (runs 28 to 30 took from it); an independent review of the code and runs in Dutch,
-  `C:\Users\milan\Downloads\VIctory-codeonderzoek.md` (its points are in the plan under F6 and
-  "Other points of the independent review"); the user's local notes per run, in Dutch,
-  `out\PROBLEMEN.md` (git-ignored).
+  `target\diag\victory.exe`; it fails while a run holds the exe). **Translator version 4** since this
+  session: run `target\diag\victory.exe shaders` (3 minutes) before the next game run.
+- Beside the repository, read only: three other forks, `C:\Users\milan\Documents\kelvaroq`,
+  `...\trustno1` (trustno1-coder/VIctory-NVIDIA) and `...\sley` (Spaghetih/victory-sley-fork); four
+  studies of this repository and its runs in Dutch, `C:\Users\milan\Documents\Codex\2026-11-27\kan\outputs\`;
+  the user's notes per run, `out\PROBLEMEN.md` (git-ignored). The plan's section 5 says what each gave.
 
 ## How a run goes
 
-1. **The user starts the game; a session never does** (an unsigned download). Give the exact command:
-   `scripts\play-logged.ps1 -Exe C:\Games\CTA6-CL\game_scarlett_master.exe -More @{NAME='value'}`.
-   The NVIDIA profile in that script is applied automatically.
-2. Follow it with the Monitor tool on `powershell -NoProfile -File scripts/watch-run.ps1` (attaches
-   to a running run or waits for the next folder under `out\runs\`).
-3. **Check `out\runs\<time>\settings.txt` that the switch is really there** (run 14 was started
-   without it).
-4. When the user says they stand still ("ik sta stil"), note the local time; after about two minutes
-   compare: `scripts\compare-runs.ps1 <run a> <run b> -From1 hh:mm:ss -To1 ... -From2 ... -To2 ...`
-   (local times). Runs with nothing changed spread **94 to 112 ms**: smaller differences are noise.
-5. One change per run. Write the result into the plan's runs table and the package.
+1. **The user starts the game; a session never does, also not when asked** (an unsigned download).
+   Give the exact command: `scripts\play-logged.ps1 -Exe C:\Games\CTA6-CL\game_scarlett_master.exe
+   -More @{NAME='value'}`. The NVIDIA profile in that script is applied automatically.
+2. Follow it with the Monitor tool on `powershell -NoProfile -File scripts/watch-run.ps1`.
+3. **Check `out\runs\<time>\settings.txt` that the switch is really there.**
+4. The game's window must stay in front: when it loses focus the layer ends the title.
+5. When the user says they stand still ("ik sta stil"), note the local time; after about two minutes
+   compare with `scripts\compare-runs.ps1 <run a> <run b> -From1 hh:mm:ss -To1 ... -From2 ... -To2 ...`.
+   Nothing changed spreads **94 to 112 ms**. **A speed claim needs three runs a side, alternating**;
+   one run is enough for a picture check.
+6. Write the result into the plan (section 4 and the work package).
 
-Other rules: commit only when the user asks (they now also ask to push: `git push origin a-publier`);
-everything on GitHub in English, the conversation in Dutch; `cargo test --workspace` and
-`cargo xtask policy` before a commit (the test `xtask switches::documented_switches_are_read` fails
-when a document names a `VICTORY_...` switch the code does not read); never commit game files;
-`victory replay` reset the video driver three times on this card, ask before trying it.
+Other rules: commit and push only when the user asks (`git push origin a-publier`); everything on GitHub
+in English, the conversation in Dutch; `cargo test --workspace` and `cargo xtask policy` before a commit;
+never commit game files; `victory replay` resets the video driver on this card, ask first.
 
 Practical: in Windows PowerShell `git commit -F -` does not work, write the message to a file. In
-double-quoted PowerShell strings a backtick escapes the next character, so Markdown backticks in
-`-replace`/`.Replace()` strings get lost; use the Edit tool for such text. The test
-`watch::port7_tests::no_write_is_lost_with_port_7` failed once under load and passes alone.
+double-quoted PowerShell strings a backtick escapes the next character; use the Edit tool for Markdown.
+Two tests (`watch::port7_tests::no_write_is_lost_with_port_7`,
+`timeline::report::tests::real_waits_are_recorded_with_who_ended_them`) fail now and then under load and
+pass alone. A commit taken from another fork may not stand alone (sley's `3f858d0` carried a stray
+conflict marker; `32aceeb` needed helpers no tree here has): build and test after each.
 
 ## Where it stands
 
-- **Frame time standing still**: 94-112 ms (about 10 fps), started at 249 ms. The card is 96% busy
-  and the submitting thread works about 90 ms a frame; those two set the frame.
-- **The NVIDIA profile** (`scripts\play-logged.ps1`): `VICTORY_SHARED_POOL=1`,
-  `VICTORY_PIPELINE_SLOW_WORKERS=5`, `VICTORY_CARD_ROOM_FOR_TARGETS_MB=1900`,
-  `VICTORY_CARD_BUFFERS_MIN_MB=1`, `VICTORY_TEXTURE_MAX=512`, `VICTORY_TEXTURE_LOOK_MS=500`.
-- **Measured and not worth it**: `VICTORY_LEVELS_ON_DEMAND=1` (card far over budget),
-  `VICTORY_TEXTURE_ROOM_PERCENT=80` (black rooms), `VICTORY_SUBMIT_FRAMES=2` (no gain).
-- **Late textures (T1)**: a texture whose memory the game has not streamed in yet is shown after about
-  3.3 s; once the memory is there, the layer shows it within a frame. Earlier figures of 16-19 s were
-  a counting fault, fixed in `d4e20ac`.
-- **Black phone and window (V1)**: the window and the phone's body fixed in run 30: the translator dropped
-  `CS_AlphTransmissionPrefilterMip` (`2da4beb386509b77`), so glass read a zero texture. Open: the phone's
-  screen, and the window too clear in the cutscene (plan, V1 "Run 30"). The screen's app is drawn into a
-  736x1280 target (run 31) that nothing reads by its handle or through a placed view (run 32).
-- **Runs 28 to 30** (from the trustno1-coder fork): four small patches kept (submit thread 94 to 81 ms, frame
-  within the spread); more card room for buffers and windows (K3) gains nothing on 8 GB and costs textures.
+- **Frame time standing still**: 94.5 ms (run 30), started at 249 ms. The submitting thread works about
+  86 ms a frame and waits 51 ms of it for the card, whose queue is full ("96% busy").
+- **Run 34, the host FidelityFX upscaler**: 84.5 ms (94.5) and the 21 MB buffer gone, but the picture is soft
+  with artefacts around moving things: not kept until that is fixed (plan A1). It replaces the console
+  upscaler, which ran as translated shaders on the card, with AMD's PC DLL (in
+  `C:\Users\milan\Documents\fidelityfx\`, `VICTORY_FIDELITYFX_DIR`; FSR 3.1.6 on this card). The 21 MB title
+  buffer that went up and back over the bus each frame (46% of all copy traffic) was that upscaler's.
+- **The picture**: the window's frosted glass is back (run 30). The phone's screen stays black although its
+  app is drawn into a 736x1280 target (runs 31 to 33; plan B1). Faces of coloured blocks: try
+  `VICTORY_TEXTURE_NO_WAIT=0` (plan B2).
+- **Runs 35 and 36**: FSR's jitter and vectors are right; sharpening (`VICTORY_FFX_SHARPNESS`) helps; leaving
+  out the heat-haze pass helps a little; FSR 3.1 still smears hair and moving edges (the title gives no reactive
+  mask) and its 450 MB make the cutscene load late. **DLSS is built** in its place (plan A5).
+- **Uncommitted**: the host upscaler path, nine fixes from the sley fork, the overlap watch for the phone,
+  translator version 4, the FSR value log and switches, DLSS, the texture store's memory switch, the launcher's
+  `-Dlss`, `-TextureStore` and automatic `warm`, the rewritten plan and this page.
 
-## What to do next, in order
+## What to do next
 
-1. **Run 20, F6: done** (`2026-11-27_10-08-15`). `VICTORY_PLACED_ORDER=1` halves the submit thread's
-   wait for the fill at `0x992738280` (52 to 23 ms a frame), but the frame stays within the spread
-   (95.5 ms; the card is 97% busy) and the cutscene's texture glitches get worse. Stays off; F6 waits
-   until the card has room (plan, F6 "Result").
-2. **V1, run 33 (ready, built)**: `scripts\play-logged.ps1 -Exe C:\Games\CTA6-CL\game_scarlett_master.exe
-   -More @{VICTORY_TARGET_WATCH='736x1280'}`, watch to the phone, then read the log's "a title texture in a
-   watched target's memory" lines (plan, V1 "Run 32"). Later: the window's look in the cutscene against
-   foxhound's reflection stand-in (its commit `2db59d4` and five after it, a port).
-   Keep the game's window in front during a run: when it loses focus the layer ends the title ("window
-   closed: suspending the title", runs 31a and 32).
-3. **K6**: the profile's settings as defaults in code for cards up to 8 GB. **L1**: the texture cap
-   only for the world, so loading screens are sharp.
-4. **RAM (E1)**: `VICTORY_WINDOW_KB=1024` against the 4096 default (3.3 GB of windows).
-5. Later: T1 streaming (DirectStorage workers), G1/G2 (waves of 64; Kelvaroq's patch 0052), M1 (mouth),
-   K2 (replay), F2-F4, the measuring fixes the review found in `compare-runs.ps1`.
+1. **DLSS (plan A5)**: the user downloads NVIDIA's `streamline-sdk-v2.14.16.zip` from NVIDIA's GitHub; the
+   session checks the signatures and copies `sl.interposer.dll`, `sl.common.dll`, `sl.dlss.dll` and
+   `nvngx_dlss.dll` from its `bin\x64` into `Documents\streamline`; then a run with `-Dlss`.
+2. **Loading (plan C4)**: two runs with `-TextureStore`; the launcher makes the pipelines before each start.
+3. **RAM (plan C1)**: `-More @{VICTORY_WINDOW_KB='1024'}`.
+4. Then B1/B2 (the phone, the faces) and A3 (rank the card's passes).

@@ -1474,6 +1474,25 @@ fn textures() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<usize
     TEXTURES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// A title texture held alive ([`alias_of`]).
+#[cfg(windows)]
+pub(crate) struct Held(This);
+
+#[cfg(windows)]
+impl Held {
+    /// The texture the handle keeps alive.
+    pub(crate) fn get(&self) -> This {
+        self.0
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Held {
+    fn drop(&mut self) {
+        crate::object::release_boxed::<Resource>(self.0);
+    }
+}
+
 /// The title textures the host renders to or writes (targets, depth,
 /// unordered access), by the address of their memory: what a view the
 /// title places in that memory in another format shows ([`alias_of`]). A
@@ -1503,7 +1522,7 @@ static TARGETS_AT: std::sync::Mutex<std::collections::BTreeMap<u64, usize>> =
 /// `VICTORY_ALIAS_COPY=0`: none is found, as before; `=1`: only textures
 /// of one level and one layer, as at first.
 #[cfg(windows)]
-pub(crate) fn alias_of(this: This) -> Option<This> {
+pub(crate) fn alias_of(this: This) -> Option<Held> {
     use std::sync::atomic::Ordering::Relaxed;
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if this.is_null()
@@ -1564,7 +1583,12 @@ pub(crate) fn alias_of(this: This) -> Option<This> {
             );
         }
     }
-    same.then_some(other)
+    // Pinned under the lock: once it is let go, the title can drop its last
+    // reference, and the caller's alias copy still needs the texture.
+    if !same || !crate::object::add_ref_alive(other) {
+        return None;
+    }
+    Some(Held(other))
 }
 
 /// `VICTORY_TARGET_WATCH=<w>x<h>` (diagnostics): the size of the title
@@ -1591,40 +1615,61 @@ fn watch_target_made(this: This, d: &ResourceDesc, address: u64) {
             levels = d.mip_levels, flags = format_args!("{:#x}", d.flags), layout = d.layout,
             "watched target made"
         );
-        // Title textures made before it in its memory.
-        for &t in textures().iter() {
-            let o = resource(t as This);
-            let at = o.data() as u64;
-            if t != this as usize && (address..address + bytes).contains(&at) {
-                watch_texture_in(t as This, &o.desc, this, at - address, "before");
-            }
+        // Title textures made before it that share any of its memory (one
+        // may start before it and hold it whole: run 33 found none that
+        // starts inside it). Held while said: out of the table's lock, as
+        // a texture's release takes it.
+        let found: Vec<Held> = textures()
+            .iter()
+            .filter(|&&t| t != this as usize)
+            .filter(|&&t| {
+                let o = resource(t as This);
+                let at = o.data() as u64;
+                let len = footprint(&o.desc).map_or(1, |f| f.size.max(1));
+                at < address + bytes && address < at + len
+            })
+            .filter(|&&t| crate::object::add_ref_alive(t as This))
+            .map(|&t| Held(t as This))
+            .collect();
+        for held in &found {
+            let t = held.get();
+            watch_texture_in(t, &resource(t).desc, this, address, "before");
         }
     }
 }
 
+/// The watched target that shares memory with `len` bytes at `at`, and
+/// where it starts (`VICTORY_TARGET_WATCH`).
+#[cfg(all(windows, feature = "diagnostics"))]
+fn watched_overlap(at: u64, len: u64) -> Option<(u64, This)> {
+    let targets = TARGETS_AT.lock().unwrap_or_else(|e| e.into_inner());
+    // Targets that start below the end, nearest first.
+    targets.range(..at + len.max(1)).rev().take(256).map(|(&start, &t)| (start, t as This)).find(|&(start, t)| {
+        let o = resource(t);
+        watched(&o.desc) && footprint(&o.desc).is_some_and(|f| at < start + f.size)
+    })
+}
+
 /// A title texture the title (not a view) made in `d` at `address`: said
-/// when a watched target covers that memory (`VICTORY_TARGET_WATCH`).
+/// when it shares memory with a watched target (`VICTORY_TARGET_WATCH`).
 #[cfg(all(windows, feature = "diagnostics"))]
 fn watch_texture_made(this: This, d: &ResourceDesc, address: u64) {
     if std::env::var_os("VICTORY_TARGET_WATCH").is_none() {
         return;
     }
-    let covering = {
-        let targets = TARGETS_AT.lock().unwrap_or_else(|e| e.into_inner());
-        targets.range(..=address).next_back().map(|(&start, &t)| (start, t as This)).filter(|&(start, t)| {
-            let o = resource(t);
-            watched(&o.desc) && footprint(&o.desc).is_some_and(|f| address < start + f.size)
-        })
-    };
-    if let Some((start, target)) = covering {
-        watch_texture_in(this, d, target, address - start, "after");
+    let len = footprint(d).map_or(1, |f| f.size);
+    if let Some((start, target)) = watched_overlap(address, len) {
+        watch_texture_in(this, d, target, start, "after");
     }
 }
 
 #[cfg(all(windows, feature = "diagnostics"))]
-fn watch_texture_in(this: This, d: &ResourceDesc, target: This, offset: u64, made: &str) {
+fn watch_texture_in(this: This, d: &ResourceDesc, target: This, target_at: u64, made: &str) {
+    let at = resource(this).data() as u64;
     tracing::info!(
-        texture = ?this, target = ?target, offset, %made,
+        texture = ?this, target = ?target, made,
+        texture_at = format_args!("{at:#x}"), target_at = format_args!("{target_at:#x}"),
+        bytes = footprint(d).map_or(0, |f| f.size),
         width = d.width, height = d.height, format = d.format, levels = d.mip_levels,
         flags = format_args!("{:#x}", d.flags), layout = d.layout,
         alias = alias_of(this).is_some(),
@@ -1648,13 +1693,7 @@ pub(crate) fn watch_view(this: This, path: &'static str) {
         return;
     }
     let at = r.data() as u64;
-    let covering = {
-        let targets = TARGETS_AT.lock().unwrap_or_else(|e| e.into_inner());
-        targets.range(..=at).next_back().map(|(&start, &t)| (start, t as This)).filter(|&(start, t)| {
-            let o = resource(t);
-            watched(&o.desc) && footprint(&o.desc).is_some_and(|f| at < start + f.size)
-        })
-    };
+    let covering = watched_overlap(at, footprint(&r.desc).map_or(1, |f| f.size));
     if covering.is_none() && !watched(&r.desc) {
         return;
     }
@@ -1666,7 +1705,8 @@ pub(crate) fn watch_view(this: This, path: &'static str) {
     let d = &r.desc;
     match covering {
         Some((start, target)) => tracing::info!(
-            view = ?this, %path, target = ?target, offset = at - start,
+            view = ?this, %path, target = ?target,
+            view_at = format_args!("{at:#x}"), target_at = format_args!("{start:#x}"),
             width = d.width, height = d.height, format = d.format, levels = d.mip_levels, layout = d.layout,
             alias = alias_of(this).is_some(),
             "a placed view in a watched target's memory"
@@ -4019,6 +4059,49 @@ mod tests {
         }
     }
 
+    /// The source a placed view aliases is held while the caller copies it:
+    /// the title may let go of its own reference between the lookup and the
+    /// copy (or a recording thread may), and the copy still needs it.
+    #[cfg(all(windows, feature = "diagnostics"))]
+    #[test]
+    fn an_alias_source_is_held_after_the_title_releases_it() {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        let Some(_host) = crate::host::host() else {
+            return;
+        };
+        let null = std::ptr::null();
+        let mut source = null;
+        let mut view = null;
+        let source_desc = ResourceDesc {
+            flags: 4,
+            ..texture(4, 4, 42, 1)
+        };
+        assert_eq!(
+            create_committed(
+                null, &PROPERTIES, 0, &source_desc, 0, null.cast(), &RESOURCE_IIDS[0], &mut source,
+            ),
+            S_OK
+        );
+        assert_eq!(
+            create_at_address(
+                null, resource(source).data() as u64, &texture(4, 4, 67, 1), 0,
+                null.cast(), &RESOURCE_IIDS[0], &mut view,
+            ),
+            S_OK
+        );
+        resource(view).host.placed.store(true, Relaxed);
+        let held = alias_of(view).expect("an alias source");
+        assert_eq!(held.get(), source);
+        // The title lets go: the pin, not the title's reference, keeps the
+        // source (and the copy about to be made from it) alive.
+        resource_release(source);
+        assert!(host_resource(held.get()).is_some(), "a held source is still copyable");
+        assert!(textures().contains(&(source as usize)), "the held source is not freed");
+        drop(held);
+        assert!(!textures().contains(&(source as usize)), "the last reference frees it");
+        resource_release(view);
+    }
     /// A 16-bit depth texture the title also asks unordered access for gets
     /// a colour twin, and the host copies one into the other, both ways: a
     /// pattern put into the twin is copied to the depth texture, the twin
