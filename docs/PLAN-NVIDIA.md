@@ -99,7 +99,7 @@ each new kind of warning, the state every two minutes and the summary at the end
 
 | What | WP | State |
 |---|---|---|
-| Many textures arrive far too late, worst in the opening cutscene | T1 | measured: textures that wait for their memory take 16 to 18 s on average |
+| Many textures arrive late, worst in the opening cutscene | T1 | measured (run 18, fixed measure): textures that wait for their memory take 4 s on average, 3.4 s of it the game's streaming; our upload 14 ms |
 | The phone's screen and the window in the opening cutscene are black | V1 | cause unknown again (run 14b): find the black texture with captures |
 | Loading screens are low resolution | L1 | cause known (`VICTORY_TEXTURE_MAX=512`) |
 | Lucia's mouth does not move in cutscenes | M1 | guess: a dropped compute shader |
@@ -108,9 +108,9 @@ each new kind of warning, the state every two minutes and the summary at the end
 
 ### Next three steps
 
-1. **Run 15 (T1)**: `VICTORY_TEXTURE_LOOK_MS=500`, the user watches the opening cutscene and stands still
-   (T1, step 0b):
-   `scripts\play-logged.ps1 -Exe C:\Games\CTA6-CL\game_scarlett_master.exe -More @{VICTORY_TEXTURE_LOOK_MS='500'}`
+1. **Run 19 (T1, step 0f)**: `VICTORY_TEXTURE_LOOK_MS=500` again, with the fixed measure, against run 18:
+   `scripts\play-logged.ps1 -Exe C:\Games\CTA6-CL\game_scarlett_master.exe -More @{VICTORY_TEXTURE_LOOK_MS='500'}`;
+   the user watches the opening cutscene and stands still.
 2. **Run 16 (V1)**: pictures every 15 frames through the opening cutscene, to find the frames with the
    phone and the window (V1, "Next"). Not in the same run as 15: the pictures cost frame time.
 3. **K6** and **L1**.
@@ -151,7 +151,7 @@ Cost: a rough guess of the session's work plus the runs the user must do.
 
 | # | ID | Work package | Why now | Cost | Depends on |
 |---|---|---|---|---|---|
-| 1 | **T1** | Textures that wait for their memory: 16 to 18 s on average | what the user sees most (late textures, black start) | medium code, 1 or 2 runs | - |
+| 1 | **T1** | Textures that wait for their memory: 4 s on average (3.4 s streaming, 1.4 s of it noticing) | what the user sees most (late textures, black start) | medium code, 1 or 2 runs | - |
 | 2 | **V1** | Black glass and phone: prove which texture is black (the BC hypothesis was wrong) | visible | 2 runs with captures | - |
 | 3 | **K6** | The profile's settings on by default for small cards, pool blocks in the memory line | no switches needed for other users of this fork | small code, 1 run | - |
 | 4 | **L1** | Sharp loading screens with the texture limit | visible, cause known | small to medium code, 1 run | - |
@@ -394,6 +394,39 @@ Cost: a rough guess of the session's work plus the runs the user must do.
      Next for T1: log, for a sample of waiting slots, how long the memory was away and how long the slot
      then waited for room (`resource::room` false) before its upload; and try Kelvaroq's smaller staging
      budget for cards under 10 GB (`VICTORY_TEXTURE_STAGE_MB=64`).
+  0d. **Built (2026-11-27)**: the wait of a slot that waited for its memory is split in two. The texture
+     queue keeps when a look first found the memory there again (`descriptor/host.rs` `TextureQueue::found`,
+     the field `here`; reset when it is away again; test
+     `descriptor::host::tests::when_a_slots_memory_came_back_is_noted`), and `crate::texlate` adds two
+     kinds to its line: "of those that waited: written to memory found there" and "found there to the
+     upload". `scripts\compare-runs.ps1` shows them as "waited: memory away" and "waited: memory there to
+     upload". **Run 17**: the profile alone, nothing else; the user watches the opening cutscene and stands
+     still. Then:
+     - memory away about the whole 19 s: the game's streaming (or descriptors written long before the
+       texture is streamed in, which nobody draws yet). Look at the game's DirectStorage requests next
+       (`dstorage.rs`: are reads waiting on our workers?).
+     - "there to upload" large: our side (room on the card, the 192 MB budget, the queue): then
+       `VICTORY_TEXTURE_STAGE_MB` and the room settings.
+  0e. **Run 17 (2026-11-27 02:27, `out\runs\2026-11-27_02-27-20`)**: standing still 99.7 ms, p95 109. Of 6427
+     slots that waited: memory away mean 9.9 s (half under 8 s), found there to the upload mean 7.5 s but
+     **half under 16 ms and 10% over 32 s**. **Read**: the tail is a measuring fault. A slot uploaded in part
+     (`TextureQueue::partly`) or whole and kept for looks (`recheck`) stays in the queue with its first
+     write's time, and each later upload of it noted the time since then again. So the "after waiting" means
+     of runs 11e to 17 (16 to 19 s) are too high by an unknown amount. **Fixed**: `TextureQueue::noted`
+     clears a slot's times once its upload is counted; a new write starts a new wait (test extended).
+     **Run 18**: the same as run 17, for true numbers.
+  0f. **Run 18 (2026-11-27 02:36, `out\runs\2026-11-27_02-36-53`), the true numbers** (at 02:39, after the
+     cutscene): slots that waited for their memory: 21,083, shown after **4.0 s** on average (half under 2 s,
+     99% under 32 s), not 16 to 19 s. Split: **memory away 3.4 s** (half under 4 s, 99% under 16 s);
+     **found there to the upload 14 ms** (99% under 16 ms); the last look that found it away to the upload
+     1.4 s (half under 1 s). Memory there at once: 82,348, 220 ms. **So our upload is not slow**: once the
+     memory is there the texture is shown in a frame. What is left is the game's streaming (3.4 s) and our
+     noticing its arrival (about 1.4 s of it). Next for T1:
+     - repeat run 15's `VICTORY_TEXTURE_LOOK_MS=500` with the fixed measure: the noticing part (1.4 s)
+       should drop to well under 0.5 s;
+     - the game's streaming: whether reads wait on the layer's DirectStorage workers
+       (`crates/victory-hle/src/modules/dstorage.rs`, 16 workers) or on the disk; the frame lines of
+       `victory_hle::modules::dstorage` in the log first.
   2. Count per second instead of per frame: MB to the card and passes without room a second.
   3. While loading (low frame rate), let the budget apply per time instead of per frame, so 1 fps does not
      starve the queue; textures that this frame's draws read before the rest.

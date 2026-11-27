@@ -2493,6 +2493,7 @@ impl State {
                     continue;
                 }
                 host.texture_slot_here(index);
+                host.texture_slot_found(index);
                 there = Some(mapped);
                 if mapped < len {
                     if mapped <= host.texture_slot_mapped(index) {
@@ -2670,10 +2671,18 @@ impl State {
                 served = false;
                 break;
             }
-            if let Some((since, waited, away)) = host.texture_slot_since(index) {
-                use crate::texlate::{Kind, note};
+            if let Some((since, waited, away, here)) = host.texture_slot_since(index) {
+                use crate::texlate::{Kind, note, note_span};
                 note(if waited { Kind::Waited } else { Kind::Ready }, since);
                 note(Kind::Noticed, away);
+                // Of a slot that waited: until its memory was found there,
+                // and from then to its upload (room on the card, the pass's
+                // budget, the queue ahead of it).
+                if waited && since != 0 && here != 0 {
+                    note_span(Kind::Away, since, here);
+                    note(Kind::Behind, here);
+                }
+                host.texture_slot_noted(index);
             }
             if shows_other && let Some(handle) = heap.handle(index) {
                 host.texture_slot_flip(list, index, handle);

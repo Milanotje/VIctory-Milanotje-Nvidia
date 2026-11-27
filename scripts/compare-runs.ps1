@@ -97,7 +97,12 @@ function Measure-Run([string]$run, [string]$from, [string]$to) {
     $shown = @()
     foreach ($l in $lines) {
         if ($l -match '^(\S+)Z .*textures shown, since the start.*?memory there: (\d+), mean (\d+) ms.*?after waiting for memory: (\d+), mean (\d+) ms.*?last look that found the memory away to the upload: (\d+), mean (\d+) ms') {
-            $shown += [pscustomobject]@{ ready = [double]$Matches[2]; ready_ms = [double]$Matches[3]; waited = [double]$Matches[4]; waited_ms = [double]$Matches[5]; noticed = [double]$Matches[6]; noticed_ms = [double]$Matches[7] }
+            $row = [pscustomobject]@{ ready = [double]$Matches[2]; ready_ms = [double]$Matches[3]; waited = [double]$Matches[4]; waited_ms = [double]$Matches[5]; noticed = [double]$Matches[6]; noticed_ms = [double]$Matches[7]; away = 0.0; away_ms = 0.0; behind = 0.0; behind_ms = 0.0 }
+            # (Builds from 2026-11-27 on: the wait split in two.)
+            if ($l -match 'written to memory found there: (\d+), mean (\d+) ms.*?found there to the upload: (\d+), mean (\d+) ms') {
+                $row.away = [double]$Matches[1]; $row.away_ms = [double]$Matches[2]; $row.behind = [double]$Matches[3]; $row.behind_ms = [double]$Matches[4]
+            }
+            $shown += $row
         }
     }
     $window = { param($n, $mean) if ($shown.Count -eq 0) { return $null }; $a = $shown[0]; $b = $shown[-1]
@@ -138,6 +143,8 @@ function Measure-Run([string]$run, [string]$from, [string]$to) {
         'texture shown, memory there, ms'  = & $window 'ready' 'ready_ms'
         'texture shown after waiting, ms'  = & $window 'waited' 'waited_ms'
         'memory noticed late by, ms'       = & $window 'noticed' 'noticed_ms'
+        'waited: memory away, ms'          = & $window 'away' 'away_ms'
+        'waited: memory there to upload, ms' = & $window 'behind' 'behind_ms'
         'private GB (median)'              = Get-Median (& $col 'private_gb')
         'commit used GB (median)'          = Get-Median (& $col 'commit_used_gb')
         'RAM free GB (median)'             = Get-Median (& $col 'ram_free_gb')

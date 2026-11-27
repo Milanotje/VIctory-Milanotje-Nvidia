@@ -993,6 +993,10 @@ struct Waiting {
     waited: bool,
     /// When a look last found its memory away (or no more of it): 0 none.
     away: u64,
+    /// When a look first found its memory there after a look had found it
+    /// away (`crate::texlate`: how long the memory was away, and how long the
+    /// upload took after it came): 0 none.
+    here: u64,
 }
 
 /// The queue of title slots whose texture view waits to be brought up to
@@ -1072,22 +1076,48 @@ impl TextureQueue {
         }
         self.writes += 1;
         let write = self.writes;
-        let (since, waited, away) = self.kept(index);
-        self.insert(index, Waiting { due, written: frame, write, looks: 0, mapped: 0, checked: (0, 0, 0, 0, 0), since, waited, away });
+        let (since, waited, away, here) = self.kept(index);
+        self.insert(index, Waiting { due, written: frame, write, looks: 0, mapped: 0, checked: (0, 0, 0, 0, 0), since, waited, away, here });
     }
 
     /// What a slot written again keeps of its wait.
-    fn kept(&self, index: u32) -> (u64, bool, u64) {
-        self.slots.get(&index).map_or_else(
-            || (crate::host::now_ms(), false, 0),
-            |w| (w.since, w.waited || w.looks > 0 || w.mapped > 0, w.away),
-        )
+    fn kept(&self, index: u32) -> (u64, bool, u64, u64) {
+        match self.slots.get(&index) {
+            // (Its wait was counted already ([`TextureQueue::noted`]): a new one.)
+            Some(w) if w.since != 0 => (w.since, w.waited || w.looks > 0 || w.mapped > 0, w.away, w.here),
+            _ => (crate::host::now_ms().max(1), false, 0, 0),
+        }
     }
 
-    /// When slot `index` began to wait, whether it waited for its memory, and
-    /// when a look last found that away.
-    fn since(&self, index: u32) -> Option<(u64, bool, u64)> {
-        self.slots.get(&index).map(|w| (w.since, w.waited || w.looks > 0 || w.mapped > 0, w.away))
+    /// Slot `index`'s upload was counted (`crate::texlate`): what it does
+    /// in the queue after this (uploads of more of its memory, looks after
+    /// a whole upload, `partly` and `recheck`) is not counted as the same
+    /// wait again. (It was: every such upload noted the time since the
+    /// slot's first write, which made waits of 30 s and more out of a slot
+    /// uploaded at once and brought up to date later.)
+    fn noted(&mut self, index: u32) {
+        if let Some(w) = self.slots.get_mut(&index) {
+            (w.since, w.waited, w.away, w.here) = (0, false, 0, 0);
+        }
+    }
+
+    /// When slot `index` began to wait, whether it waited for its memory,
+    /// when a look last found that away, and when one first found it there
+    /// after that.
+    fn since(&self, index: u32) -> Option<(u64, bool, u64, u64)> {
+        self.slots.get(&index).map(|w| (w.since, w.waited || w.looks > 0 || w.mapped > 0, w.away, w.here))
+    }
+
+    /// A look found slot `index`'s memory there: the first time after one
+    /// had found it away is noted.
+    fn found(&mut self, index: u32) {
+        if let Some(w) = self.slots.get_mut(&index)
+            && w.here == 0
+            && (w.looks > 0 || w.away != 0)
+        {
+            // (0 is "none": the clock starts at 0.)
+            w.here = crate::host::now_ms().max(1);
+        }
     }
 
     fn remove(&mut self, index: u32) {
@@ -1158,6 +1188,8 @@ impl TextureQueue {
             w.due = frame + (1u64 << w.looks.min(16)).min(most.max(1));
             w.looks = w.looks.saturating_add(1);
             w.away = crate::host::now_ms();
+            // (Away again after it was there: when it is back counts anew.)
+            w.here = 0;
         }
     }
 
@@ -1226,8 +1258,8 @@ impl TextureQueue {
         self.writes += 1;
         let write = self.writes;
         let due = self.slots.get(&index).map_or(due, |w| w.due.min(due));
-        let (since, waited, away) = self.kept(index);
-        self.insert(index, Waiting { due, written: frame, write, looks: 0, mapped: 0, checked: (0, 0, 0, 0, 0), since, waited, away });
+        let (since, waited, away, here) = self.kept(index);
+        self.insert(index, Waiting { due, written: frame, write, looks: 0, mapped: 0, checked: (0, 0, 0, 0, 0), since, waited, away, here });
     }
 
     /// Bytes of slot `index`'s memory that were mapped at its last upload
@@ -1970,8 +2002,18 @@ impl HostHeap {
     /// was brought up to date: due again from frame `again` (uploaded with
     /// that many bytes of its memory there, not all), or not until the
     /// slot is written again.
-    pub(crate) fn texture_slot_since(&self, index: u32) -> Option<(u64, bool, u64)> {
+    pub(crate) fn texture_slot_since(&self, index: u32) -> Option<(u64, bool, u64, u64)> {
         self.textures.lock().unwrap_or_else(|e| e.into_inner()).since(index)
+    }
+
+    /// See [`TextureQueue::found`].
+    pub(crate) fn texture_slot_found(&self, index: u32) {
+        self.textures.lock().unwrap_or_else(|e| e.into_inner()).found(index);
+    }
+
+    /// See [`TextureQueue::noted`].
+    pub(crate) fn texture_slot_noted(&self, index: u32) {
+        self.textures.lock().unwrap_or_else(|e| e.into_inner()).noted(index);
     }
 
     /// The texture view of title slot `index` (as handed out with `write`)
@@ -5736,6 +5778,48 @@ mod tests {
         q.written(98, 14, 16, false);
         assert!(!q.due(15, 100).iter().any(|d| d.0 == 98));
         assert!(q.due(16, 100).iter().any(|d| d.0 == 98));
+    }
+
+    /// When a slot's memory is found there after looks found it away is
+    /// kept for `crate::texlate` (how long it was away, how long the upload
+    /// took after); a slot never found away notes nothing, and one away
+    /// again counts its return anew.
+    #[test]
+    fn when_a_slots_memory_came_back_is_noted() {
+        let mut q = TextureQueue::default();
+        q.written(7, 1, 0, false);
+        q.written(8, 1, 0, false);
+        let write = |q: &TextureQueue, index: u32| q.due(u64::MAX, 100).iter().find(|d| d.0 == index).unwrap().1;
+        // Slot 8's memory was there at once: nothing noted.
+        q.found(8);
+        assert_eq!(q.since(8).unwrap().3, 0);
+        // Slot 7's was away, then there.
+        let w7 = write(&q, 7);
+        q.later(7, w7, 1, 4);
+        assert_eq!(q.since(7).unwrap().3, 0);
+        q.found(7);
+        let (since, waited, _, here) = q.since(7).unwrap();
+        assert!(waited && here != 0 && here >= since);
+        // Found there again: the first time stays.
+        q.found(7);
+        assert_eq!(q.since(7).unwrap().3, here);
+        // Away again: its next return counts anew; kept over a new write.
+        q.later(7, w7, 2, 4);
+        assert_eq!(q.since(7).unwrap().3, 0);
+        q.found(7);
+        q.written(7, 3, 0, false);
+        assert_ne!(q.since(7).unwrap().3, 0);
+        // Counted at its upload: what the queue does with it after (more of
+        // its memory, a look after a whole upload) is not the same wait.
+        let w7 = write(&q, 7);
+        q.noted(7);
+        q.partly(7, w7, 4, 4096);
+        assert_eq!(q.since(7).unwrap().0, 0);
+        q.found(7);
+        // Written again: a wait of its own, from now.
+        q.written(7, 5, 0, false);
+        let (since, waited, away, here) = q.since(7).unwrap();
+        assert!(since != 0 && !waited && away == 0 && here == 0);
     }
 
     /// Slots held back for lack of room on the card are not handed out

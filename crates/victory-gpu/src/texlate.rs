@@ -28,9 +28,16 @@ pub(crate) enum Kind {
     /// The last look that found a slot's memory away to its upload: how
     /// late its memory's arrival was noticed, at most.
     Noticed = 5,
+    /// Of a slot that waited for its memory: from its write to the first
+    /// look that found the memory there (the title's streaming, and our
+    /// looks).
+    Away = 6,
+    /// Of the same: from that look to its upload (room on the card, the
+    /// pass's budget and time, the slots ahead of it).
+    Behind = 7,
 }
 
-const KINDS: usize = 6;
+const KINDS: usize = 8;
 /// Upper bounds of the buckets, in ms (the last is open).
 const BOUNDS: [u64; 14] = [16, 33, 66, 100, 166, 250, 500, 1000, 2000, 4000, 8000, 16000, 32000, u64::MAX];
 
@@ -43,7 +50,15 @@ pub(crate) fn note(kind: Kind, since: u64) {
     if since == 0 {
         return;
     }
-    let ms = crate::host::now_ms().saturating_sub(since);
+    note_span(kind, since, crate::host::now_ms());
+}
+
+/// One of `kind` that took from `since` to `until` (`crate::host::now_ms`).
+pub(crate) fn note_span(kind: Kind, since: u64, until: u64) {
+    if since == 0 {
+        return;
+    }
+    let ms = until.saturating_sub(since);
     let bucket = BOUNDS.iter().position(|&b| ms < b).unwrap_or(BOUNDS.len() - 1);
     COUNTS[kind as usize][bucket].fetch_add(1, Relaxed);
     SUMS[kind as usize].fetch_add(ms, Relaxed);
@@ -112,6 +127,8 @@ pub(crate) fn line() -> String {
         "upload to a new texture shown",
         "first viewed in part to shown whole",
         "last look that found the memory away to the upload",
+        "of those that waited: written to memory found there",
+        "found there to the upload",
     ];
     let mut parts = Vec::new();
     for (k, name) in NAMES.iter().enumerate() {
