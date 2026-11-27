@@ -67,6 +67,51 @@ conflict marker; `32aceeb` needed helpers no tree here has): build and test afte
   clamped, slot heaps kept apart, the violet probe filter; fullscreen and mouse capture as switches. Translator 5; translator 6 gives three of the four refused compute pipelines theirs (plan B4).
 - **Left in the picture**: the window's glass laid over Lucia in front of it (plan B8), the phone's screen (B1).
 
+B8 investigation (2026-11-27): in the archived 10-27-53 run, frame 1620,
+operation 3019 drew four mesh groups with pixel shader c720c39d47924869.
+It had a 1280x720 colour target and a 1280x720 depth resource bound. The
+trace says `state []`, so it does not establish the depth comparison or
+whether the depth buffer contained Lucia. The 21-57-03 run finished normally
+(85.1 ms world median), but has no frame ops files. For a picture check,
+start the logged launcher with `-CaptureWorld -More @{VICTORY_DUMP_TARGETS='1'}`.
+World frame +30 is selected by capture.rs and falls within the +15..+33
+window shot observed in run 21. Inspect its presented image, depth target
+and glass draw together. The capture run is for diagnosis only.
+
+B8 capture 2026-11-27_22-17-44: settings confirmed. Frame 1350 (+6) shows Lucia facing the camera through wired glass. Glass draw 3678 binds depth 0x22c3d151b00. Its end-of-frame dump (target 270) shows a flat-looking pane with no visible character outline. The dump cannot tell what depth was present at draw 3678. Frame 1374 (+30) is washed out. The reported rear view with the hard edge across her hair is still needed. Capture that specific camera angle before changing depth handling.
+
+At 22:20:36 local time the user reached the playable room. Frame 2096 (+752, saved 22:20:35) shows Lucia in profile with her ponytail against the bright window and the movement prompt visible. This is a later camera setup than +6. Only the presented image was captured at 2096. For a targeted repeat use -CaptureWorld with VICTORY_CAPTURE_WORLD_ALSO=752 and VICTORY_DUMP_TARGETS=1, then verify the shot against frame 2096; timing can shift between runs.
+
+User reference during the 22-17-44 run: in the playable room, a close side view shows the marked area from the temple across the hairline to just above the ear. The blue dotted boxes are annotations. Use this viewpoint for the next skin/hair comparison. Run 43 cleared the squares in its tested shot; the cause of the marked appearance here is open, including whether it is related to B7 or B8.
+
+User clarification: when glass is behind the character, the part of the hair seen against the glass looks grainy. A distinct edge is visible where the background changes. For B8, compare adjacent parts of the same hairline on either side of the glass edge in the playable room. The screenshot establishes the symptom; the responsible render pass is still unknown.
+
+B8 close-up: directly above the ear, the grain forms adjacent patches with straight horizontal and vertical boundaries. A narrow, smoother vertical strip separates two patches. Use those internal edges as landmarks when comparing intermediate images; the close-up alone does not identify the pass.
+
+B8 follow-up: fixed frame offsets miss the user-selected angle. Added an opt-in diagnostic trigger in capture.rs. Launch play-logged.ps1 with -More @{VICTORY_CAPTURE_TRIGGER='1'; VICTORY_DUMP_TARGETS='1'}. Leave the game focused. When the user sees the marked hair/glass edge, the session creates an empty capture-next file in that active run's frames folder. At present the layer consumes the file and selects the next frame for the existing presented-image, ops and end-of-frame target dumps. Compare the glass and hair targets and the upscaled output at the marked edge. Live validation pending.
+
+B8 live trigger verified, run 2026-11-27_22-25-11, frame 3789 at 22:28:43 local. The presented image shows the playable room from behind Lucia and to her side. The end-of-frame dump of the 1280x720 colour target 0x2586b5cbb80 already shows stippling across the hair and ponytail. Glass draws 8977 and 8986 bind this target with depth 0x2593f6835b0. Its normalized final dump is mostly white. These snapshots do not isolate the draw that creates the grain, and this wider view does not establish an exact match to the straight edges in the user close-up. Next diagnostic: compare the colour target immediately before and after the glass draws in the same frame.
+
+Second live capture, same run, frame 4516 at 22:29:58 local: rear view directly facing the wired window. The head spans the left window edge. Bright stippling is visible along the right hair edge and upper ponytail in both the presented image and colour target 07. Glass ops 8376 and 8383 bind that colour target and depth 08. Use this camera angle for a before/after comparison; the end-of-frame outputs alone do not attribute the effect to either draw.
+
+Next B8 picture check: use frame 4516 as the baseline. Repeat with VICTORY_SKIP_PIPELINES=c720c39d47924869 and the same capture trigger and target dumps. Match the head across the left window edge. Compare whether the grain boundary moves or disappears with the glass layer; changed background contrast can also affect hair visibility. Diagnostic only, pending.
+
+B8 glass-off comparison (2026-11-27_22-31-23, frame 3220): settings match the requested skip; ops 6084 and 6085 explicitly drop pixel shader c720c39d47924869. Relative to frame 4516 the yard is clear and the bright granular rim on the hair is no longer apparent. The camera is farther back, with much brighter room exposure; this supports a contribution from the glass pass or the contrast it creates. It does not identify a depth-test fault or resolve the rectangular patches in the close-up. Keep the skip diagnostic only.
+
+B8 pipeline-state investigation: the local known-pipelines.bin contains two entries with the exact mesh/pixel pair from frame 4516. One enables depth with EQUAL, the other disables depth. Both disable depth writes and stencil and enable blending on target 0. Pipeline presence alone does not identify the variant used by ops 8376/8383. The existing mesh path returned an empty diagnostics string, explaining state [] in all archived glass ops. Mesh and conventional draws now use the same draw-state formatter (pipeline/host.rs); the graphics pipeline settings themselves are unchanged. Diagnostic build succeeded. Next: glass enabled, live-trigger capture from the window angle. Read the state for each matching glass draw before deciding on a renderer change.
+
+B8 live state confirmed (2026-11-27_22-39-31, frame 11728). Rear view with the left pane edge behind the head. Both glass draws, ops 9154 and 9161, use depth enabled, EQUAL (3), write mask zero, stencil disabled and blending enabled. Both bind the same 1280x720 colour and depth targets. This rules out the depth-disabled variant for these two draws. The trace does not reveal the depth at hair pixels at draw time. Next isolate the depth/coverage at the marked hair edge immediately before the glass draws and the colour change across them.
+
+B8 follow-up on frame 11728: draw 9012 (fullscreen triangle, pixel 4dd4a3d69c1bd8ca, ALWAYS with depth writes) reads R32_FLOAT target 275 and writes depth 276 used by the two glass draws. Both final dumps contain the window with Lucia cut out and a stippled hair outline. In the half-size PNG crop x=207..240, y=74..167, thresholding red at 128 with opposite polarity yields identical masks on all 3196 pixels (1562 on the pane side). This is agreement of normalized end-of-frame masks, not raw depth equality or a per-draw snapshot. The source already contains the jagged coverage; a simple failure to copy the silhouette is unlikely here. This crop covers the outer hairline; the rectangular patches inside the temple still need a close-up capture. Use the existing live trigger with glass enabled at the annotated side-on angle.
+
+B8 side view, run 2026-11-27_22-50-13 frame 4315. Glass enabled; op 8829 uses EQUAL on depth prepared by op 8076. At the captured distance the temple and ear project against the wall/frame, while the rear hair and ponytail overlap the pane. The colour dump has fine stippling, but the rectangular temple patches from the close-up cannot be identified here. For a matching view place the pane edge across the temple just above the ear, then move close enough to distinguish the patches; the existing process can capture again.
+
+B8 frame 4800 in the same run: the left pane edge now crosses the hair above and behind the ear. The presented image shows a straight transition there between the darker stranded hair and a lighter, more uniform patch. Fine stippling is visible in colour target 18. The ops file contains no occurrence of c720c39d47924869; this capture cannot attribute the boundary to a draw using that shader. Use frame 4800 as the visual reference alongside the user close-up.
+
+B8 offline comparison: in frame 4800 the straight boundary through the head aligns with the left pane edge in depth target 36. The pane-shaped region interrupts both head and torso. Dispatch 2361 (53bf43a0abccda0e) reads 36 at 1280x720 and writes target 122 at 1920x1080, which shows the same silhouette cut. In glass-skip frame 3220 the corresponding input to that same dispatch (target 94) also cuts across the silhouette. Skipping c720c39d47924869 therefore does not remove the depth boundary in these final dumps. This is a separate resource path from the EQUAL-test buffer inspected in frame 11728. DLSS reports an f19 input, but its address at evaluation is not established by the format. Next identify the depth resource actually tagged for DLSS on capture and whether the pane cut exists at evaluation time, before considering a depth substitution.
+
+Diagnostics now log the title resource addresses of colour, depth, motion and output for a recorded DLSS evaluation in the selected frame ops. Diagnostic build and asset policy passed. To match addresses to frame-local targets, use the trigger and target dumps with DLSS enabled. This records identities; target PNGs still show end-of-frame contents.
+
 ## What to do next
 
 1. **B8**: the glass over Lucia: target dumps of the window shot, the glass pass's depth state.

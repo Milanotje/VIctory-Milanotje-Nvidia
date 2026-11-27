@@ -47,7 +47,7 @@ pub(crate) fn listed(n: u64) -> bool {
     });
     let first = WORLD.load(std::sync::atomic::Ordering::Relaxed);
     let after = n.wrapping_sub(first);
-    named || first != u64::MAX && ([2, 6, 30, 80].contains(&after) || also.contains(&after))
+    named || n == REQUESTED.load(std::sync::atomic::Ordering::Relaxed) || first != u64::MAX && ([2, 6, 30, 80].contains(&after) || also.contains(&after))
 }
 
 /// With a capture folder, for the frames [`listed`]: `what` is added to
@@ -123,10 +123,33 @@ fn world_on() -> bool {
 /// The first frame that ran 500 draws or more (`VICTORY_CAPTURE_WORLD`).
 static WORLD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
 
+/// With VICTORY_CAPTURE_TRIGGER=1, consume a capture-next file in the capture
+/// folder at present and collect the following frame through the listed path.
+static REQUESTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+fn request_next(frame: u64) {
+    static TRIGGER: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let path = TRIGGER.get_or_init(|| {
+        if crate::switch::on("VICTORY_CAPTURE_TRIGGER") {
+            folder().map(|dir| dir.join("capture-next"))
+        } else {
+            None
+        }
+    });
+    if let Some(path) = path
+        && path.is_file()
+        && std::fs::remove_file(path).is_ok()
+    {
+        REQUESTED.store(frame + 1, std::sync::atomic::Ordering::Relaxed);
+        tracing::info!(frame = frame + 1, "target capture requested");
+    }
+}
+
 /// At the present of `frame`: the draws run on the host so far.
 pub(crate) fn frame_drew(frame: u64, drawn: u64) {
     use std::sync::atomic::Ordering::Relaxed;
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    request_next(frame);
     let before = LAST.swap(drawn, Relaxed);
     if world_on()
         && drawn.saturating_sub(before) >= 500

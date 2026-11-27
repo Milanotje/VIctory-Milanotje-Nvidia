@@ -630,6 +630,13 @@ fn evaluate(host: &crate::host::HostList, up: &Upscale, id: u64) -> bool {
         Ok(recorded) => recorded,
         Err(why) => return fail(&why),
     };
+    #[cfg(feature = "diagnostics")]
+    crate::capture::op(up.list as usize, || {
+        format!(
+            "DLSS evaluation {id} colour {:p} depth {:p} motion {:p} output {:p}",
+            up.resources[COLOUR].0, up.resources[DEPTH].0, up.resources[MOTION].0, up.resources[OUTPUT].0
+        )
+    });
     crate::external::output_written(up.resources[OUTPUT].0);
     let all = EVALUATED.fetch_add(1, Relaxed) + 1;
     if all == 1 || recorded.changed || all.is_multiple_of(3000) {
