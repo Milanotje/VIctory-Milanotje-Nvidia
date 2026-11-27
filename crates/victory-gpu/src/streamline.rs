@@ -2,8 +2,8 @@
 //! time from a folder of the user's; off by default. Ported from foxhound
 //! (readmet3xt-lab/foxhound, in trustno1-coder/VIctory-NVIDIA, its
 //! `crates/victory-gpu/src/streamline.rs`, GPL-3.0-or-later), the upscaling
-//! part only: frame generation, its present hooks and swap chain proxies
-//! are left out.
+//! part and its present hook only: frame generation and its device and
+//! queue proxies are left out.
 //!
 //! - `VICTORY_DLSS=1`: the title's FidelityFX upscaling (its `ffxDispatch`,
 //!   seen by `victory_hle::modules::fidelityfx_dlss`) is done by DLSS
@@ -16,13 +16,16 @@
 //!   1920x1080, Quality).
 //! - `VICTORY_STREAMLINE_DIR`: the folder of `sl.interposer.dll`, its plugins
 //!   (`sl.common.dll`, `sl.dlss.dll`) and NGX's `nvngx_dlss.dll`.
+//! - `VICTORY_STREAMLINE_PRESENT=0`: our swap chain is not Streamline's proxy
+//!   (with DLSS it is, so that Streamline sees each present).
 //! - `VICTORY_DLSS_JITTER`, `VICTORY_DLSS_MV` (`x,y` multipliers) and
 //!   `VICTORY_DLSS_REACTIVE=0`: fixes to try if the picture asks for them.
 //!
 //! Anything missing (the folder, a signature, the feature on this GPU, the
 //! device hand-over) leaves the title's own upscaling as it was, with a
 //! warning in the log. Streamline is used with manual hooking: nothing of
-//! D3D12 or DXGI is hooked; it is only given our device.
+//! D3D12 or DXGI is hooked; it is given our device and, through
+//! `slUpgradeInterface`, a proxy of our swap chain.
 
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
@@ -63,6 +66,9 @@ pub struct Asked {
     pub reactive: bool,
     /// `VICTORY_STREAMLINE_LOG=<folder>`: Streamline's own log there, verbose.
     pub log_dir: Option<PathBuf>,
+    /// `VICTORY_STREAMLINE_PRESENT=0`: our swap chain is not Streamline's
+    /// proxy ([`present_hooked`]).
+    pub present_hook: bool,
 }
 
 impl Asked {
@@ -84,6 +90,7 @@ impl Asked {
             mvec: plan::pair(var("VICTORY_DLSS_MV").as_deref()),
             reactive: var("VICTORY_DLSS_REACTIVE").is_none_or(|v| v.trim() != "0"),
             log_dir: var("VICTORY_STREAMLINE_LOG").filter(|v| !v.trim().is_empty() && v.trim() != "0").map(PathBuf::from),
+            present_hook: var("VICTORY_STREAMLINE_PRESENT").is_none_or(|v| v.trim() != "0"),
         })
     }
 }
@@ -160,6 +167,7 @@ struct Sl {
     get_feature_function: abi::SlGetFeatureFunction,
     get_new_frame_token: abi::SlGetNewFrameToken,
     set_d3d_device: abi::SlSetD3DDevice,
+    upgrade_interface: abi::SlUpgradeInterface,
 }
 
 static SL: OnceLock<Sl> = OnceLock::new();
@@ -245,9 +253,11 @@ fn load_and_init(asked: &Asked) -> Result<Available, String> {
         release_callback: std::ptr::null(),
         log_message_callback: Some(log_message),
         // No downloads (OTA): only what is in the folder runs.
+        // (As foxhound's, which ran these with the present hook.)
         flags: abi::DISABLE_CL_STATE_TRACKING
             | abi::DISABLE_DEBUG_TEXT
             | abi::USE_MANUAL_HOOKING
+            | abi::USE_DXGI_FACTORY_PROXY
             | abi::USE_FRAME_BASED_RESOURCE_TAGGING,
         features_to_load: features.as_ptr(),
         num_features_to_load: features.len() as u32,
@@ -419,6 +429,7 @@ fn load(path: &Path) -> Result<Sl, String> {
         get_feature_function: get!(c"slGetFeatureFunction", abi::SlGetFeatureFunction),
         get_new_frame_token: get!(c"slGetNewFrameToken", abi::SlGetNewFrameToken),
         set_d3d_device: get!(c"slSetD3DDevice", abi::SlSetD3DDevice),
+        upgrade_interface: get!(c"slUpgradeInterface", abi::SlUpgradeInterface),
         _library: library,
     })
 }
@@ -470,6 +481,35 @@ pub(crate) fn device_made(device: &ID3D12Device) {
     log_version(sl);
     let _ = FUNCTIONS.set(functions);
     DLSS_READY.store(ready, Release);
+}
+
+/// With DLSS: Streamline's proxy of `swap_chain`, whose Present,
+/// ResizeBuffers and GetBuffer run Streamline's hooks first (its common
+/// plugin frees what it retired and keeps its video memory budget at each
+/// present; without it, it logs "presentCommon() was not observed" and frees
+/// nothing it retired, run 37). `swap_chain` itself without DLSS, with
+/// `VICTORY_STREAMLINE_PRESENT=0`, or if the upgrade fails. After foxhound's
+/// `present_hooked`.
+pub(crate) fn present_hooked(swap_chain: IDXGISwapChain3) -> IDXGISwapChain3 {
+    let (Some(plan), Some(sl)) = (PLAN.get(), SL.get()) else { return swap_chain };
+    if !plan.asked.present_hook || !plan.dlss || !DLSS_READY.load(Acquire) {
+        return swap_chain;
+    }
+    let mut raw = swap_chain.as_raw();
+    // SAFETY: an owned reference of ours; on success `raw` is a new proxy
+    // that holds its own reference to the swap chain.
+    let code = unsafe { (sl.upgrade_interface)(&mut raw) };
+    if code != 0 || raw.is_null() || raw == swap_chain.as_raw() {
+        tracing::warn!(
+            "Streamline: the swap chain was not upgraded: {} ({code}); presents stay unseen by Streamline",
+            abi::result_name(code)
+        );
+        return swap_chain;
+    }
+    tracing::info!("Streamline: our swap chain is Streamline's proxy of it: it sees every present");
+    // SAFETY: the proxy's one reference, now ours; it implements the swap
+    // chain interfaces up to IDXGISwapChain4 and holds the swap chain.
+    unsafe { IDXGISwapChain3::from_raw(raw) }
 }
 
 fn log_version(sl: &Sl) {

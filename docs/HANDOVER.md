@@ -58,16 +58,16 @@ conflict marker; `32aceeb` needed helpers no tree here has): build and test afte
   `VICTORY_TEXTURE_NO_WAIT=0` (plan B2).
 - **Runs 35 and 36**: FSR's jitter and vectors are right; sharpening (`VICTORY_FFX_SHARPNESS`) helps; leaving
   out the heat-haze pass helps a little; FSR 3.1 still smears hair and moving edges (the title gives no reactive
-  mask) and its 450 MB make the cutscene load late. **DLSS is built** in its place (plan A5).
-- **Uncommitted**: the host upscaler path, nine fixes from the sley fork, the overlap watch for the phone,
-  translator version 4, the FSR value log and switches, DLSS, the texture store's memory switch, the launcher's
-  `-Dlss`, `-TextureStore` and automatic `warm`, the rewritten plan and this page.
+  mask) and its 450 MB make the cutscene load late.
+- **DLSS (runs 37 to 42) is the upscaler now**: NVIDIA's four Streamline DLLs (signed, from
+  `streamline-sdk-v2.14.16.zip`) are in `Documents\streamline`, and the launcher turns DLSS on when they are there
+  (`-NoDlss` for a baseline). Three runs a side: **86.6 ms** median against 94.3, no textures let go, the hair
+  much better. Streamline sees our presents through a swap chain proxy (no "presentCommon" error any more).
+- **Left in the picture**: blocky squares of light on skin and hair (plan B7), the phone's screen (B1).
 
 ## What to do next
 
-1. **DLSS (plan A5)**: the user downloads NVIDIA's `streamline-sdk-v2.14.16.zip` from NVIDIA's GitHub; the
-   session checks the signatures and copies `sl.interposer.dll`, `sl.common.dll`, `sl.dlss.dll` and
-   `nvngx_dlss.dll` from its `bin\x64` into `Documents\streamline`; then a run with `-Dlss`.
+1. **B7**: target dumps on a close-up of Lucia to find the pass that draws the squares of light.
 2. **Loading (plan C4)**: two runs with `-TextureStore`; the launcher makes the pipelines before each start.
 3. **RAM (plan C1)**: `-More @{VICTORY_WINDOW_KB='1024'}`.
 4. Then B1/B2 (the phone, the faces) and A3 (rank the card's passes).

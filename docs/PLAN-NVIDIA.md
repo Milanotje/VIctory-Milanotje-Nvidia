@@ -67,7 +67,9 @@ scripts\play-logged.ps1 -Exe C:\Games\CTA6-CL\game_scarlett_master.exe -More @{N
 
 The NVIDIA profile in the script: `VICTORY_SHARED_POOL=1`, `VICTORY_PIPELINE_SLOW_WORKERS=5`,
 `VICTORY_CARD_ROOM_FOR_TARGETS_MB=1900`, `VICTORY_CARD_BUFFERS_MIN_MB=1`, `VICTORY_TEXTURE_MAX=512`,
-`VICTORY_TEXTURE_LOOK_MS=500`, on top of the script's own set (`VICTORY_THIN=1`, `VICTORY_TEXTURE_NO_WAIT=1`,
+`VICTORY_TEXTURE_LOOK_MS=500`, and DLSS (`VICTORY_DLSS=1`) when NVIDIA's Streamline files are in
+`Documents\streamline` (`-NoDlss` leaves it off); `victory warm --used` runs before each start. All on top of the
+script's own set (`VICTORY_THIN=1`, `VICTORY_TEXTURE_NO_WAIT=1`,
 `VICTORY_AMBIENT=0.8`, ...). `-CaptureWorld` keeps pictures of world frames; `-Profile <from>,<to>` profiles.
 
 The session follows the run with the Monitor tool on `powershell -NoProfile -File scripts/watch-run.ps1`,
@@ -80,8 +82,9 @@ checks `out\runs\<time>\settings.txt` for the switch, notes the local time when 
 
 ### The frame
 
-- **Measured (run 30, standing still)**: **94.5 ms** a frame (10.6 fps), p95 101. Run 3, before this work:
-  249 ms. 30 fps needs about 61 ms less.
+- **Measured (runs 38 to 42, three a side)**: with DLSS **86.6 ms** a frame (11.5 fps, best run 78.0), without
+  94.3 ms (run 30: 94.5, p95 101). Run 3, before this work: 249 ms. 30 fps needs about 53 ms less. The figures
+  below are run 30's, before DLSS took the card's upscaling off.
 - **What sets it** (run 30 medians): the submitting thread works **86 ms** a frame and waits for the card 51 ms
   of it; copying back 25 ms; the card is "96% busy". That number is the time the layer's work stands in the
   card's queue, **not** shader or memory saturation: which pass costs most is not known yet (A3).
@@ -170,8 +173,8 @@ cost, K6 the profile as defaults for small cards, K2 the replay.
 
 ### Next three steps
 
-1. **DLSS (A5), built**: one run with `-Dlss` once the Streamline files are in `Documents\streamline`; then, if
-   the picture is right, three runs a side against run 30 (rule 5).
+1. **DLSS (A5) done**: 94.3 to 86.6 ms over three runs a side, in the profile. Next for frame rate: the submit
+   thread (A4, 51 to 54 ms of work a frame with DLSS) and A3 (what still fills the card).
 2. **Loading (C4)**: two runs with `-TextureStore` (the first fills the store, the second shows whether the
    cutscene's textures come at once); the launcher now makes the pipelines before every start.
 3. **RAM (C1)**: `VICTORY_WINDOW_KB=1024`, one change, against the run before it. Then B1 and B2 (the phone,
@@ -343,8 +346,23 @@ Once the card has room (after A1 to A3), the submitting thread (81 to 86 ms of w
   p95 93.4 (94.5, 101.1); the submit thread works 54 ms (86) and waits 0 ms for the card (51); the title waits
   6 ms at present (40); **no textures let go** and VRAM 7.37 GB (7.23): DLSS takes about 150 MB where AMD's FSR
   took 450. As fast as FSR (runs 35, 36) with a better picture.
-- **Next**: two more runs a side for the speed (rule 5); watch private memory over 20 minutes for Streamline's
-  missing garbage collection; port the present hook if it grows.
+- **The present hook, built after run 38** (`streamline.rs` `present_hooked`, after foxhound's): with DLSS our
+  swap chain is Streamline's proxy (`slUpgradeInterface`), so that it sees each present;
+  `VICTORY_STREAMLINE_PRESENT=0` leaves it out. Run 39: "our swap chain is Streamline's proxy of it", and the
+  `presentCommon() was not observed` error is gone.
+- **Three runs a side, alternating (rule 5)**, standing still two minutes at the usual place:
+
+  | | baseline (the title's console upscaler) | DLSS |
+  |---|---|---|
+  | 1 | run 30: 94.5 ms, p95 101.1 | run 38: 88.5 ms, p95 93.4 |
+  | 2 | run 40: 94.3 ms, p95 102.9 | run 39: 86.6 ms, p95 98.3 (with the present hook) |
+  | 3 | run 42: 93.0 ms, p95 98.6 | run 41: 78.0 ms, p95 85.0 |
+  | median | **94.3 ms** | **86.6 ms** (-8%) |
+
+  The slowest DLSS run is faster than the fastest baseline. With DLSS the submit thread works 51 to 54 ms
+  (73 to 86 without) and waits 0 to 7 ms for the card (12 to 51); no textures let go. **Into the NVIDIA profile**
+  (`scripts\play-logged.ps1`: on when `Documents\streamline` holds the files; `-NoDlss` for a baseline).
+- **Done** (A5). Left: the blocky light on skin and hair (B7, not DLSS's).
 
 ### B7: Blocky light on hair
 
@@ -521,6 +539,10 @@ Local times (UTC+1), the folder names under `out\runs\`. "World" is the median m
 | 36 | `2026-11-27_16-37-41` | 35 without the heat-haze pass `731a39171b568298` | 81.1 ms (75 s) | Lucia somewhat better, still poor; 4,387 textures let go a minute (A1) |
 | 37 | `2026-11-27_19-40-43` | DLSS (`-Dlss`), translator 4 | not timed (116.6 ms over the cutscene) | every upscaling by DLSS; hair much better; blocky light on the hair's edge (B7) |
 | 38 | `2026-11-27_19-56-43` | DLSS (`-Dlss`), timed | **88.5 ms**, p95 93.4 (19:59:33 to 20:01:33) | the submit thread waits 0 ms for the card; no textures let go; VRAM 7.4 GB (7.2); first of three-and-three (A5) |
+| 39 | `2026-11-27_20-11-48` | DLSS with the present hook | **86.6 ms**, p95 98.3 | Streamline sees each present; second DLSS run (A5) |
+| 40 | `2026-11-27_20-21-18` | baseline (no DLSS) | 94.3 ms, p95 102.9 | second baseline |
+| 41 | `2026-11-27_20-31-02` | DLSS | **78.0 ms**, p95 85.0 | third DLSS run |
+| 42 | `2026-11-27_20-40-21` | baseline | 93.0 ms, p95 98.6 | third baseline: DLSS 86.6 against 94.3 ms median; into the profile (A5) |
 
 ---
 

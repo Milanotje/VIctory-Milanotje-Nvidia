@@ -11,7 +11,8 @@
 # -CaptureWorld   also saves pictures through the world's first minutes (every 8th frame, VICTORY_CAPTURE_WORLD):
 #                 to compare a cutscene between runs; costs some time a frame, so not for timing runs
 # -Dlss           DLSS in place of the title's upscaler (VICTORY_DLSS=1), with NVIDIA's Streamline files from
-#                 -StreamlineDir (default Documents\streamline; docs/PLAN-NVIDIA.md, A5)
+#                 -StreamlineDir (default Documents\streamline; docs/PLAN-NVIDIA.md, A5). The NVIDIA profile
+#                 turns it on by itself when the files are there; -NoDlss leaves it off (the baseline).
 # -TextureStore   keeps the larger levels of streamed textures between runs (VICTORY_TEXTURE_STORE, in
 #                 %LOCALAPPDATA%\victory\texstore, at most 512 MB of them in memory): a texture seen in an earlier
 #                 run is shown whole at once. The first run fills it.
@@ -36,6 +37,7 @@ param(
     [switch]$NoCardProfile,
     [switch]$CaptureWorld,
     [switch]$Dlss,
+    [switch]$NoDlss,
     [string]$StreamlineDir = (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'streamline'),
     [switch]$TextureStore,
     [switch]$NoWarm
@@ -92,10 +94,14 @@ if (-not $NoCardProfile -and $cardName -match 'NVIDIA') {
     # for their memory are looked at by the frame's time, at least every 0.5 s. Its arrival noticed after
     # 213 instead of 1346 ms, such textures shown after 3.3 instead of 4.0 s, world p95 334 -> 122 ms.
     $cardProfile.VICTORY_TEXTURE_LOOK_MS = '500'
+    # Runs 38, 39, 41 against 30, 40, 42 (three a side, alternating): DLSS in place of the title's console
+    # upscaler, 94.3 -> 86.6 ms median, p95 about 101 -> 93; no textures let go; the hair much cleaner than
+    # with either FSR. On when NVIDIA's Streamline files are in -StreamlineDir (-NoDlss: off).
+    if (-not $NoDlss -and (Test-Path (Join-Path $StreamlineDir 'sl.interposer.dll'))) { $Dlss = $true }
 }
 foreach ($k in $cardProfile.Keys) { $settings[$k] = $cardProfile[$k] }
 if ($CaptureWorld) { $settings.VICTORY_CAPTURE_WORLD = '1' }
-if ($Dlss) {
+if ($Dlss -and -not $NoDlss) {
     if (-not (Test-Path (Join-Path $StreamlineDir 'sl.interposer.dll'))) { Write-Host "No sl.interposer.dll in $StreamlineDir (-StreamlineDir)."; exit 1 }
     $settings.VICTORY_DLSS = '1'
     $settings.VICTORY_STREAMLINE_DIR = $StreamlineDir

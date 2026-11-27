@@ -40,6 +40,7 @@ at the first place after the opening:
 | 02-44 | texture slots waiting for their memory looked at at least every 0.5 s (`VICTORY_TEXTURE_LOOK_MS=500`) | world 103.7 ms, **p95 125 ms** (334 ms before); such textures arrive after 3.3 s instead of 4.0 s |
 | 28 | four patches from [trustno1-coder/VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA) (helper threads at the submit thread's priority, fewer wake-ups, BC7 rotation, card copies from a list) | 97.3 ms, p95 105 ms; the submit thread works 81 ms a frame instead of 94 |
 | 30 | the translator fix that lets `CS_AlphTransmissionPrefilterMip` translate | 94.5 ms; **the window in the opening shows frosted glass** instead of black |
+| 38-42 | **DLSS** in place of the title's console FidelityFX upscaler (NVIDIA Streamline, ported from foxhound; the launcher's `-Dlss`, on in the NVIDIA profile when the files are there) | **86.6 ms** median over three runs against 94.3 over three without (best 78.0 ms, 12.8 fps); no textures let go; cleaner hair |
 
 For comparison, the same fork runs at about 45 ms (22 fps) on an i9-12900K with
 an RX 7900 XTX and 64 GB.
@@ -157,9 +158,18 @@ and names the versions that were offered.
 With the folder set, the PC upscaler also serves the title at any other
 profile (Series S included), in place of the console library that otherwise
 runs as translated shaders on the card. On an RTX 4070 Ti the sley fork
-measured the card's time a frame going from 158 to 32-42 ms this way; on this
-fork's RTX 3070 it is not measured yet ([plan](docs/PLAN-NVIDIA.md), A1). On an
-NVIDIA card AMD's SDK offers FSR 3.1, which bands around lights.
+measured the card's time a frame going from 158 to 32-42 ms this way. On this
+fork's RTX 3070 (FSR 3.1, as AMD's SDK offers NVIDIA cards) it gave 81-89 ms
+but smeared hair and took 450 MB of card memory ([plan](docs/PLAN-NVIDIA.md), A1).
+
+**DLSS** does better on an RTX card. Put NVIDIA's `sl.interposer.dll`,
+`sl.common.dll`, `sl.dlss.dll` and `nvngx_dlss.dll` (from `bin\x64` of NVIDIA's
+[Streamline SDK 2.14.16](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16))
+in `Documents\streamline`: `scripts\play-logged.ps1` then runs the title with
+DLSS in place of its upscaler (`-NoDlss` leaves it off; elsewhere
+`VICTORY_DLSS=1` with `VICTORY_STREAMLINE_DIR`). The title keeps its own
+FidelityFX for everything but the upscaling itself. Measured here: 86.6 ms a
+frame against 94.3 without, over three runs each ([plan](docs/PLAN-NVIDIA.md), A5).
 
 `scripts\play.ps1` requests light device removal diagnostics (DRED) by default
 with `-Build diag`. DRED needs `--features diagnostics`; for a release binary
