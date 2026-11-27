@@ -293,7 +293,14 @@ cost, K6 the profile as defaults for small cards, K2 the replay.
 
 ### A4: The submitting thread
 
-Once the card has room (after A1 to A3), the submitting thread (81 to 86 ms of work) becomes the limit.
+Once the card has room (after A1 to A3), the submitting thread (81 to 86 ms of work) becomes the limit. **With
+DLSS (runs 38 to 41) it is**: it works 51 to 54 ms a frame and waits 0 to 7 ms for the card.
+
+- **First, where the 51 ms go**: a run with `-Profile <from>,<to>` (the busiest threads' stacks) and the frame
+  line's split of the submit thread's time; then port what matches from foxhound (in trustno1-coder's tree):
+  new host lists left open for the title's next reset (`a7b8667`, about 200 needless closes and resets a frame,
+  about 1 ms), a submission's batch kept and one walk for the spans (`19720fe`), the texture queue's marks and
+  batched tells (`2ad55e6`, `abf1020`). None applies as it is: hand ports.
 
 - **F6, the fill wait**: 40 to 80 ms a frame waiting for one 240-byte fill at `0x992738280` (every run), in
   `BEHIND_PLACED`. `VICTORY_PLACED_ORDER=1` halved it but gained nothing while the card was full and showed more
@@ -377,8 +384,28 @@ Once the card has room (after A1 to A3), the submitting thread (81 to 86 ms of w
   six are refused), or the hair strands' own programs. The sley fork leaves out every program whose name holds
   `HairStrand`, `CS_VisHair` or `CSGenerateHair` (its `f4164f8`) as broken on its NVIDIA card: blunt, and it may
   change the hair itself.
-- **Next**: target dumps (`VICTORY_DUMP_TARGETS=1`) on the window shot (world frames +15 to +33, run 21) to find
-  the target where the tiles first appear and the pass that writes it.
+- **A lead (2026-11-27, from trustno1-coder's `eeb17cc`)**: the volumetric light's two tiled programs
+  (`CS_TransmissionVolumetrics_Tiled`, `_Tiled_LocalLights`) are wave64 programs that here took the approximate
+  form (each half-wave its own result: a tile-wide result becomes two half-tile ones). They now take the widened
+  form by default (`emit/mod.rs`, by their digests; `VICTORY_WAVE_WIDE=0` turns it off); `victory shaders` found
+  exactly 2 translations changed, `TRANSLATOR_VERSION` 5. Light through skin and hair (transmission) computed
+  per tile is a fair suspect for the squares; the next run shows it.
+- **Run 43** (`2026-11-27_21-13-58`, DLSS, the trustno1 merge): **the squares are gone** (the user). The volumetric
+  light runs now; while textures were still loading the picture was white with haze, after that normal. B7 is solved
+  by the widened form. Standing still 21:25:23 to 21:27:23 against run 41: 74.6 ms (78.0), p95 81.1 (85.0), at 4,040
+  draws (4,463); the card busier (the submit thread waits 19 ms for it, 4 before). The frame no worse.
+- **Next**: if the squares stay, target dumps (`VICTORY_DUMP_TARGETS=1`) on the window shot (world frames +15 to
+  +33, run 21) to find the target where the tiles first appear and the pass that writes it.
+
+### B8: The window's glass drawn over Lucia
+
+- **Seen (run 43)**: where Lucia stands in front of the window, the part of her hair and back inside the window's
+  rectangle is paler and hazier than beside it: a hard edge along the window's frame. The frosted glass (since run
+  30) is laid over what stands in front of it.
+- **Guess**: the glass pass (`c720c39d47924869`, B1 and run 27) is not depth tested against Lucia, or tests
+  against a depth without her. A lead: foxhound's pixel programs that keep the console's early depth test
+  (`41b4a05`, in trustno1-coder's tree, off by default there).
+- **Next**: target dumps of the window shot; the glass pass's depth state in its ops line.
 
 ### B1: The phone's screen
 
@@ -543,6 +570,7 @@ Local times (UTC+1), the folder names under `out\runs\`. "World" is the median m
 | 40 | `2026-11-27_20-21-18` | baseline (no DLSS) | 94.3 ms, p95 102.9 | second baseline |
 | 41 | `2026-11-27_20-31-02` | DLSS | **78.0 ms**, p95 85.0 | third DLSS run |
 | 42 | `2026-11-27_20-40-21` | baseline | 93.0 ms, p95 98.6 | third baseline: DLSS 86.6 against 94.3 ms median; into the profile (A5) |
+| 43 | `2026-11-27_21-13-58` | the trustno1 merge (volumetrics widened, raw view clamp, slot heaps, probe filter), translator 5 | 74.6 ms, p95 81.1 (4,040 draws) | the squares on skin and hair gone (B7); haze while loading; the glass over Lucia (B8) |
 
 ---
 
@@ -555,7 +583,7 @@ by commit subject, not `git cherry`.
 
 | Source | What it is | Taken | Worth taking next |
 |---|---|---|---|
-| **trustno1-coder/VIctory-NVIDIA** | many forks merged, on foxhound's base since 2026-11-26; RTX 5070 12 GB, 26-30 fps at 1440p with DLSS | runs 28 (four patches), 30 (codec_d's translator fix from its history) | `854f57f` (B4), foxhound's reflection stand-in (B3), DLSS (A5), `2203538` tested as K3 (no gain here) |
+| **trustno1-coder/VIctory-NVIDIA** | many forks merged, on foxhound's base since 2026-11-26; RTX 5070 12 GB, 26-30 fps at 1440p with DLSS | runs 28 (four patches), 30 (codec_d's translator fix), DLSS (A5, foxhound's); the merge of 2026-11-27 evening (`0cef07e`): the volumetric light widened (`eeb17cc`, B7), raw views clamped to their buffer (`aec85ef`, `VICTORY_RAW_VIEW_CLAMP`, on), dynamic slots given back only to their own heap (`47747d6`), the violet probe garbage dropped (`826ba15`), fullscreen, English input method and mouse capture (`4a0c8ea`, `06afe63`: `VICTORY_FULLSCREEN`, `VICTORY_IME_ENGLISH`, `VICTORY_MOUSE_CAPTURE`, off by default) | foxhound's submit-thread and texture-queue work (`a7b8667`, `19720fe`, `2ad55e6`, `abf1020`, `4cee21f`: about 1 ms each, hand ports into a changed `host.rs`, after A4 has measured where the 51 ms go), the reflection stand-in (B3), `854f57f` (B4), FSR 3 frame generation (`29d8dbf`, 950 lines; poor at 12 fps), the F1 menu. Not taken: DLSS frame generation and Smooth Motion (RTX 40 and later), the MFG Unlocker (a third party's binary), its shader preload (our launcher's `warm` does it), the water switch (those programs are refused here) |
 | **Spaghetih/victory-sley-fork** | DoubleGhosty's cool_fox base, RTX 4070 Ti 12 GB, 17-24 fps Series S | the host FFX upscaler idea (A1), nine fixes (section 1) | `VICTORY_TEXTURE_NO_WAIT=0` (B2), wave32 ports (B4), `67028e2` readback reuse (unmeasured), the ambient setting read from a file (`376bdfa`) |
 | **Kelvaroq** | 65 patches on fxceless, RTX 5080 | ideas only | `0038`-`0040` direct constants (A4), `0052` paired waves (B4), `0054` texture eviction (C2) |
 | **Belobug** (upstream) | the base of this fork | merged at `aaf0f31` | sync again when it moves |

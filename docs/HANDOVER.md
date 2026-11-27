@@ -63,11 +63,13 @@ conflict marker; `32aceeb` needed helpers no tree here has): build and test afte
   `streamline-sdk-v2.14.16.zip`) are in `Documents\streamline`, and the launcher turns DLSS on when they are there
   (`-NoDlss` for a baseline). Three runs a side: **86.6 ms** median against 94.3, no textures let go, the hair
   much better. Streamline sees our presents through a swap chain proxy (no "presentCommon" error any more).
-- **Left in the picture**: blocky squares of light on skin and hair (plan B7), the phone's screen (B1).
+- **The trustno1 merge (run 43)**: the volumetric light widened (the squares on skin and hair gone, B7), raw views
+  clamped, slot heaps kept apart, the violet probe filter; fullscreen and mouse capture as switches. Translator 5.
+- **Left in the picture**: the window's glass laid over Lucia in front of it (plan B8), the phone's screen (B1).
 
 ## What to do next
 
-1. **B7**: target dumps on a close-up of Lucia to find the pass that draws the squares of light.
+1. **B8**: the glass over Lucia: target dumps of the window shot, the glass pass's depth state.
 2. **Loading (plan C4)**: two runs with `-TextureStore`; the launcher makes the pipelines before each start.
 3. **RAM (plan C1)**: `-More @{VICTORY_WINDOW_KB='1024'}`.
 4. Then B1/B2 (the phone, the faces) and A3 (rank the card's passes).

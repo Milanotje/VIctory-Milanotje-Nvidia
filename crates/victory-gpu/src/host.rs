@@ -9562,6 +9562,12 @@ impl Meter {
                     placed = crate::descriptor::host::PLACED_TEXTURE_SLOTS.load(Ordering::Relaxed),
                     objects = crate::descriptor::host::OBJECT_TEXTURE_SLOTS.load(Ordering::Relaxed)
                 );
+                // Raw buffer views kept inside their buffer (`VICTORY_RAW_VIEW_CLAMP`,
+                // `crate::descriptor::host::raw_range`): what was cut since the start.
+                let [raw_srv, raw_uav] = crate::descriptor::host::raw_view_counts();
+                if raw_srv.iter().chain(&raw_uav).any(|&n| n > 0) {
+                    tracing::info!(srv = ?raw_srv, uav = ?raw_uav, "raw view clamp since the start (past end, shortened, sub-dword, unaligned)");
+                }
                 #[cfg(feature = "diagnostics")]
                 {
                     let put = [0, 1, 2, 3].map(|i| crate::shadow::PUT[i].swap(0, Ordering::Relaxed) as f64 / frames);

@@ -542,7 +542,19 @@ pub fn emit(
         // lost the card in a submission of two programs that had just moved to it
         // (`ptfx_CS_lightAtlas_Sprite` and `_Trail`). The 32-lane programs' form below, which
         // has no barrier, stays on.
-        let wide_on = std::env::var_os("VICTORY_WAVE_WIDE").is_some_and(|v| v == "1");
+        // Except, unless `VICTORY_WAVE_WIDE=0`, the volumetric light's two tiled programs
+        // (`CS_TransmissionVolumetrics_Tiled` and `_Tiled_LocalLights`): groups of 64 with an
+        // LDS read and write in one lane-branch region, which no other form translates on
+        // 32-lane hosts, so their dispatches were dropped (no volumetric light or fog on
+        // NVIDIA). Widened they translate and ran without a device loss on an RTX 4070
+        // SUPER (foxhound `eeb17cc`, in trustno1-coder/VIctory-NVIDIA).
+        let volumetrics = matches!(native.io, crate::native::StageIo::Cs(cs) if cs.threads.iter().product::<u32>() == 64)
+            && matches!(
+                c.digest,
+                [0x24, 0x12, 0x6c, 0x14, 0xdc, 0x76, 0x19, 0xb0, 0x82, 0xef, 0x57, 0x12, 0x96, 0x03, 0x88, 0x90]
+                    | [0x70, 0x99, 0xa5, 0x7f, 0xde, 0xd1, 0x42, 0x61, 0x3b, 0x44, 0xf4, 0x10, 0x46, 0x3d, 0x6b, 0xe6]
+            );
+        let wide_on = std::env::var_os("VICTORY_WAVE_WIDE").map_or(volumetrics, |v| v == "1");
         // exact first: each host wave on its own where that is exact (the idiom, every
         // form; no barriers), then the other exact forms; then approximate
         for exact in [true, false] {
