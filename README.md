@@ -38,6 +38,14 @@ at the first place after the opening:
 For comparison, the same fork runs at about 45 ms (22 fps) on an i9-12900K with
 an RX 7900 XTX and 64 GB.
 
+Reports from other GPUs, as collected upstream (Belobug/VIctory-Belobug-AMD):
+
+| GPU and build | What the contributor observed |
+|---|---|
+| Radeon RX 9060 XT (16 GB), `cd8dfc0` with local changes | In the same Series X interior at 1080p, 19.8 fps with ray tracing off and 15.6 fps with it on; indirect lighting showed white patches and dark smears. [Run settings and results](https://github.com/Belobug/VIctory-Belobug-AMD/issues/313) |
+| GeForce RTX 3090 (24 GB), `a-publier@cd8dfc0` | The prison rendered; two warm Series S runs averaged 545 and 532 ms per frame, with 10.0 and 10.2 GB of VRAM. [Run settings and results](https://github.com/Belobug/VIctory-Belobug-AMD/issues/333) |
+| Intel Arc B580 (12 GB), revision unreported | Startup and the first menus worked; further menus slowed to about 0.7 fps before a D3D12 device removal. [Crash report](https://github.com/Belobug/VIctory-Belobug-AMD/issues/98) |
+
 The biggest single step was run 8: on cards up to 12 GB the layer put a title
 buffer in the card's memory only from 16 MiB up, so the card read most of them
 from the PC's memory over PCIe; its own time per frame went from 110 to 56 ms.
@@ -127,6 +135,15 @@ a summary every two minutes and the end.
 in `victory.toml` or `VICTORY_FIDELITYFX_DIR` to the folder containing AMD's
 signed `amd_fidelityfx_upscaler_dx12.dll` from the
 [AMD FSR SDK 2.4.0](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/v2.4.0/Kits/FidelityFX/signedbin).
+AMD's SDK offers FSR 4.1.2 for some cards only. Where it does not, the newest
+FSR 3.1 it offers is used in its place and the log says so; its picture differs
+from FSR 4's. Where it offers neither, the run stops before the title starts
+and names the versions that were offered.
+
+`scripts\play.ps1` requests light device removal diagnostics (DRED) by default
+with `-Build diag`. DRED needs `--features diagnostics`; for a release binary
+built with that feature, ask for it with
+`-Build release -More @{VICTORY_D3D12_DRED='light'}`.
 
 On a PC with more than one graphics adapter, set `VICTORY_D3D12_ADAPTER` to a
 zero-based DXGI index or part of the adapter's name
@@ -173,6 +190,7 @@ described in a comment where it is read.
 | `VICTORY_CARD_BUFFERS_MIN_MB`, `VICTORY_CARD_BUFFERS_MB` | From which size, and up to how much in all, title buffers get a copy in the card's memory |
 | `VICTORY_LEVELS_ON_DEMAND=1` | Texture copies take the card's memory only for the levels the title holds |
 | `VICTORY_RECORD=<folder>` | Records one frame for `victory replay` (when the file `go` appears in the folder) |
+| `VICTORY_KBM_GTA=1` | Optional GTA V PC-style keyboard and mouse mapping on the stand-in pad (from upstream): `F2` or `` ` `` toggles mouse-look, LMB/RMB = RT/LT, `Shift` = A, `Space` = X, `R` = B, `F` = Y; `VICTORY_MOUSE_SENS` and `VICTORY_MOUSE_INVERT_Y=1` tune it |
 
 ## What the layer does differently from upstream
 
