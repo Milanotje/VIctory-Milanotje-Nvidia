@@ -154,6 +154,26 @@ pub(crate) fn available_physical_ram() -> Option<u64> {
     ok.then_some(m.ullAvailPhys)
 }
 
+/// Bytes of the card's budget left to other programs
+/// (`VICTORY_VRAM_HEADROOM_MB`, 0 unless set): at 92 % of an 8 GB card's
+/// budget (runs 43 to 45) a browser or a recording program that takes memory
+/// lowers the budget under what the layer holds, and textures wait or go.
+pub(crate) fn vram_headroom() -> u64 {
+    static BYTES: OnceLock<u64> = OnceLock::new();
+    *BYTES.get_or_init(|| {
+        let mb = std::env::var("VICTORY_VRAM_HEADROOM_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
+        if mb > 0 {
+            tracing::info!(mb, "the card's budget less this much for other programs (VICTORY_VRAM_HEADROOM_MB)");
+        }
+        mb << 20
+    })
+}
+
+/// `budget` less `headroom`, but never less than half of it.
+fn less_headroom(budget: u64, headroom: u64) -> u64 {
+    budget.saturating_sub(headroom).max(budget / 2)
+}
+
 /// How long host copies of textures the title fills must have been idle to
 /// be let go, in milliseconds, and how many bytes of them go at most (the
 /// longest idle first): none but those of ten minutes while what is in use
@@ -1159,6 +1179,20 @@ pub(crate) fn warp_adapter() -> windows::core::Result<IDXGIAdapter> {
 
 #[cfg(test)]
 mod tests {
+    /// The headroom comes off the budget, at most half of it; with it the
+    /// rules keep that much more free (at 92 % in use of 7,179 MB, 512 MB of
+    /// headroom puts the layer past its 93 % let-go mark).
+    #[test]
+    fn headroom_comes_off_the_budget_at_most_by_half() {
+        const MB: u64 = 1 << 20;
+        assert_eq!(super::less_headroom(7179 * MB, 0), 7179 * MB);
+        assert_eq!(super::less_headroom(7179 * MB, 512 * MB), 6667 * MB);
+        assert_eq!(super::less_headroom(7179 * MB, 8192 * MB), 7179 * MB / 2);
+        let used = 6644 * MB;
+        assert!(used < super::less_headroom(7179 * MB, 0) / 100 * 93);
+        assert!(used > super::less_headroom(7179 * MB, 512 * MB) / 100 * 93);
+    }
+
     /// A list of ours is found by its name, with the debug layer's note or not.
     #[cfg(feature = "diagnostics")]
     #[test]
@@ -1377,6 +1411,10 @@ pub(crate) struct HostList {
     /// depends on ([`HostList::changed_something`]); no two lists have the
     /// same.
     epoch: std::sync::atomic::AtomicU64,
+    /// Left open and empty, as made or reset, for the title's next reset
+    /// ([`HostList::leave_open`]): that reset finds nothing to undo. The
+    /// list's uses and epoch then, each plus one (0: not left open).
+    left_open: [std::sync::atomic::AtomicU64; 2],
     /// Counts the list in [`ALIVE`] while it lives.
     _alive: Counted,
     /// The texts of the markers `note_op` set, in order (for device-removed
@@ -1391,6 +1429,33 @@ pub(crate) struct HostList {
 
 /// A list's prelude: an allocator and a closed list.
 type Prelude = (ID3D12CommandAllocator, ID3D12GraphicsCommandList);
+
+/// Whether the new host list each of the title's lists gets when it is
+/// submitted is left open for the title's next reset ([`HostList::leave_open`];
+/// `VICTORY_FRESH_OPEN=0`: closed at once and reset again, as before). What
+/// runs on the card is the same: those lists are empty either way.
+/// (trustno1-coder/VIctory-NVIDIA a7b8667, by hand: the list's uses stand
+/// for its title calls.)
+fn fresh_open() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_FRESH_OPEN").is_none_or(|v| v != "0"))
+}
+
+/// Since the last frame line: host lists left open ([`fresh_open`]), the
+/// title's resets that found one so and did nothing to it, and those closed
+/// after all (submitted again without a reset, or recorded into before it).
+static FRESH_OPEN: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// [`FRESH_OPEN`], for the frame-rate line.
+fn fresh_open_line(frames: f64) {
+    let [open, kept, closed] = [0, 1, 2].map(|i| FRESH_OPEN[i].swap(0, Ordering::Relaxed) as f64 / frames);
+    if open + kept + closed > 0.0 {
+        tracing::info!(
+            "new host lists for the title's lists left open per frame (VICTORY_FRESH_OPEN=0: closed at once): {open:.1}, \
+             {kept:.1} resets of the title found them so and had nothing to undo, {closed:.2} closed after all"
+        );
+    }
+}
 
 /// Whether a host list's prelude is made when the list first needs one. A
 /// prelude runs the texture transitions and twin copies a list needs before
@@ -4323,6 +4388,7 @@ impl Host {
                 batch_args: Mutex::default(),
                 coming: Mutex::default(),
                 epoch: std::sync::atomic::AtomicU64::new(next_epoch()),
+                left_open: [const { std::sync::atomic::AtomicU64::new(0) }; 2],
                 _alive: Counted::new(),
                 #[cfg(feature = "diagnostics")]
                 notes,
@@ -5812,7 +5878,7 @@ impl Host {
         // a timing run to time each on its own (`VICTORY_GPU_TIMING`).
         #[cfg(feature = "diagnostics")]
         let mut marks: Vec<(usize, crate::copystat::Timed)> = Vec::with_capacity(2 * runs.len() + 3);
-        let mut batch = Batch::default();
+        let mut batch = KeptBatch::take();
         #[cfg(feature = "diagnostics")]
         let split = Split::begin();
         // The time a settle of flights takes inside this preparing: the
@@ -6543,6 +6609,7 @@ impl HostList {
 
     pub(crate) fn close(&self) {
         let _closing = crate::timeline::span("closing a host list");
+        self.left_open[0].store(0, Ordering::Release);
         self.twins_to_depth();
         self.textures_back();
         let scratch = self.indirect_args.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -6591,9 +6658,61 @@ impl HostList {
             .splice(at..at, found.into_iter().map(|(shadow, from, to)| Step::Refresh(shadow, from as usize, (to - from) as usize)));
     }
 
+    /// A new host list for one of the title's lists (`crate::list::detach`),
+    /// open and empty as it was made or reset: left so, for the title's next
+    /// call on its list, a reset, which then has nothing to undo
+    /// ([`fresh_open`]); or closed now, as before.
+    ///
+    /// Each of the title's lists got a new host list at every submission,
+    /// closed at once on the submitting thread (an empty list's close, some
+    /// 5 us in the driver, 200 a frame) and reset again by the title's reset
+    /// (allocator and list) after the reset that made it ready for reuse.
+    pub(crate) fn leave_open(&self) {
+        if !fresh_open() {
+            self.close();
+            return;
+        }
+        // (The marks first: a reset that sees the list left open sees them.)
+        self.left_open[1].store(self.epoch() + 1, Ordering::Relaxed);
+        self.left_open[0].store(u64::from(self.list.uses()) + 1, Ordering::Release);
+        FRESH_OPEN[0].fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A host list taken from one of the title's lists to run
+    /// (`crate::list::detach`): closed first if it was left open
+    /// ([`HostList::leave_open`]), as it is when the title submits its list
+    /// again without a reset.
+    pub(crate) fn close_if_left_open(&self) {
+        if self.left_open[0].load(Ordering::Acquire) != 0 {
+            FRESH_OPEN[2].fetch_add(1, Ordering::Relaxed);
+            self.close();
+        }
+    }
+
+    /// Whether the list is as [`HostList::leave_open`] left it: nothing was
+    /// recorded into it since, as far as its uses and its epoch say. It is no
+    /// longer marked so; one left open that something was recorded into is
+    /// closed here, for the reset that follows.
+    fn still_left_open(&self) -> bool {
+        let uses = self.left_open[0].swap(0, Ordering::AcqRel);
+        let epoch = self.left_open[1].swap(0, Ordering::Relaxed);
+        if uses == 0 {
+            return false;
+        }
+        if uses == u64::from(self.list.uses()) + 1 && epoch == self.epoch() + 1 {
+            return true;
+        }
+        FRESH_OPEN[2].fetch_add(1, Ordering::Relaxed);
+        // SAFETY: our list, open; what went into it goes with the reset.
+        let _ = unsafe { self.list.Close() };
+        false
+    }
+
     /// Only after the list's last submission finished (every one is waited
     /// for).
     pub(crate) fn reset(&self) {
+        // Before the epoch moves on below.
+        let left_open = self.still_left_open();
         self.changed_something();
         #[cfg(feature = "diagnostics")]
         let started = std::time::Instant::now();
@@ -6601,13 +6720,31 @@ impl HostList {
         self._alive.used();
         *self.coming.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.deferred() = Deferred::default();
-        self.states.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        // Room for more than four times what the list just held goes back,
+        // down to twice that: some 2,070 lists each kept room for the most
+        // they ever held, and that crept up over a run (`transition` grew
+        // 1.2 MB in five minutes standing still, run 2026-11-28_01-41-23).
+        {
+            let mut states = self.states.lock().unwrap_or_else(|e| e.into_inner());
+            let used = states.len();
+            states.clear();
+            if states.capacity() > 4 * used.max(64) {
+                states.shrink_to(2 * used);
+            }
+        }
         self.twins.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clear();
         #[cfg(feature = "diagnostics")]
         self.indirects.lock().unwrap_or_else(|e| e.into_inner()).clear();
         #[cfg(feature = "diagnostics")]
-        self.notes.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        {
+            let mut notes = self.notes.lock().unwrap_or_else(|e| e.into_inner());
+            let used = notes.len();
+            notes.clear();
+            if notes.capacity() > 4 * used.max(64) {
+                notes.shrink_to(2 * used);
+            }
+        }
         {
             let mut scratch = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
             (scratch.current, scratch.used) = (0, 0);
@@ -6626,14 +6763,21 @@ impl HostList {
                 give_batch_buffers(buffers);
             }
         }
-        // SAFETY: the list is not executing.
-        let reset = unsafe {
-            self.allocator
-                .Reset()
-                .and_then(|()| self.list.Reset(&self.allocator, None))
-        };
-        if let Err(e) = reset {
-            fail(format_args!("a host command list did not reset ({e})"));
+        self.list.settle_room();
+        // Open and empty since it was made or last reset: the allocator holds
+        // nothing, the list nothing recorded (`HostList::leave_open`).
+        if left_open {
+            FRESH_OPEN[1].fetch_add(1, Ordering::Relaxed);
+        } else {
+            // SAFETY: the list is not executing.
+            let reset = unsafe {
+                self.allocator
+                    .Reset()
+                    .and_then(|()| self.list.Reset(&self.allocator, None))
+            };
+            if let Err(e) = reset {
+                fail(format_args!("a host command list did not reset ({e})"));
+            }
         }
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::ResetNs, started.elapsed().as_nanos() as u64);
@@ -7994,7 +8138,7 @@ struct Batch {
     index: ByCopy<usize>,
     /// Staging buffers (by address) refreshed since the last title write,
     /// or due to be.
-    textures: std::collections::HashSet<usize>,
+    textures: std::collections::HashSet<usize, std::hash::BuildHasherDefault<AddressHash>>,
     /// Those due ([`Batch::refresh_textures`]).
     due: Vec<std::sync::Arc<crate::texture::Staging>>,
     /// What copies at their place in the submission's lists put into title
@@ -8398,7 +8542,61 @@ fn wide_textures() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_WIDE_TEXTURES").is_none_or(|v| v != "0") && wide_refresh())
 }
 
+thread_local! {
+    /// The last submission's [`Batch`] on this thread, emptied, with its room.
+    static BATCH: std::cell::RefCell<Batch> = std::cell::RefCell::new(Batch::default());
+}
+
+/// A submission's [`Batch`], taken from the thread's ([`BATCH`]) and given
+/// back to it, emptied, when the submission is done. Every submission (16 to
+/// 28 a frame) made its tables anew and grew them to some thousands of
+/// copies (trustno1-coder/VIctory-NVIDIA 19720fe, by hand: there 2.4 % of
+/// the submitting thread went to the tables' growing and inserting).
+struct KeptBatch(Batch);
+
+impl KeptBatch {
+    fn take() -> KeptBatch {
+        KeptBatch(BATCH.try_with(|b| std::mem::take(&mut *b.borrow_mut())).unwrap_or_default())
+    }
+}
+
+impl Drop for KeptBatch {
+    fn drop(&mut self) {
+        let mut batch = std::mem::take(&mut self.0);
+        batch.empty();
+        // (Not while the thread ends.)
+        let _ = BATCH.try_with(|b| *b.borrow_mut() = batch);
+    }
+}
+
+impl std::ops::Deref for KeptBatch {
+    type Target = Batch;
+    fn deref(&self) -> &Batch {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for KeptBatch {
+    fn deref_mut(&mut self) -> &mut Batch {
+        &mut self.0
+    }
+}
+
 impl Batch {
+    /// Empty, as made, with the room it grew to.
+    fn empty(&mut self) {
+        // (Every field named: one added later is not left out.)
+        let Batch { refreshes, index, textures, due, placed, fills, ahead, front } = self;
+        refreshes.clear();
+        index.clear();
+        textures.clear();
+        due.clear();
+        placed.clear();
+        fills.clear();
+        ahead.clear();
+        *front = false;
+    }
+
     fn add(&mut self, shadow: &std::sync::Arc<crate::shadow::Shadow>, address: usize, len: usize) {
         let end = address + len;
         let key = std::sync::Arc::as_ptr(shadow) as usize;
@@ -9375,6 +9573,7 @@ impl Meter {
             rec::line(frames);
             #[cfg(feature = "diagnostics")]
             spans::line(frames);
+            fresh_open_line(frames);
             crate::shadow::back_line(frames);
             #[cfg(feature = "diagnostics")]
             split_line(frames);
@@ -10046,10 +10245,14 @@ impl Host {
     /// bytes: the budget and the use of the card's own memory, then of the
     /// PC's memory shared with the card (where the system moves what does
     /// not fit on the card).
+    /// The card's budget is the system's less [`vram_headroom`]: every rule
+    /// that reads it (texture copies made up to 90 % of it, idle ones let go
+    /// from 85 %, the pools, the card copies of title buffers) then leaves
+    /// that much free for other programs.
     pub(crate) fn video_memory(&self) -> Option<[u64; 4]> {
         let [own, shared] = self.sample_video_memory();
         let (own, shared) = (own?, shared?);
-        Some([own.Budget, own.CurrentUsage, shared.Budget, shared.CurrentUsage])
+        Some([less_headroom(own.Budget, vram_headroom()), own.CurrentUsage, shared.Budget, shared.CurrentUsage])
     }
 
     /// Sample the local and non-local segments independently for the panel.

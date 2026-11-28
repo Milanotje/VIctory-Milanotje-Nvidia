@@ -1096,6 +1096,13 @@ struct Views {
     /// The shapes of views of placed memory, and where each is.
     shapes: Vec<Shape>,
     shape_index: std::collections::BTreeMap<Shape, u32>,
+    /// For the memory line ([`shape_changes`]): how often each word of a
+    /// new shape differed from the last new shape of its kind (unordered,
+    /// resource dimension, view dimension), the resource description's 14
+    /// words first, then the view's but the address; and that last shape.
+    #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
+    changed: [u64; 28],
+    last_new: std::collections::BTreeMap<(bool, u32, u32), Shape>,
 }
 
 /// Read far more often than written: every slot a draw reads through a
@@ -1109,6 +1116,8 @@ static VIEWS: std::sync::RwLock<Views> = std::sync::RwLock::new(Views {
     free: Vec::new(),
     shapes: Vec::new(),
     shape_index: std::collections::BTreeMap::new(),
+    changed: [0; 28],
+    last_new: std::collections::BTreeMap::new(),
 });
 pub(crate) const VIEW_TAG: u32 = u32::from_le_bytes(*b"vVIE");
 
@@ -1195,6 +1204,49 @@ fn shape_of(unordered: bool, resource: &[u32; 14], desc: &[u32; 16]) -> (Shape, 
     )
 }
 
+/// Placed views written with words set that [`without_filler`] cleared, since
+/// the start (for the memory line).
+static FILLED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Clears the words of a placed view's descriptions that nothing of ours
+/// reads and the title fills with whatever its stack held: words 1 and 13
+/// of the resource description (the filler of its layout, which
+/// `crate::resource::texture_at` leaves out of its key too); of the view's,
+/// the padding before its union (shader views), the union words its
+/// dimension's member does not use, and the console's words 12 to 15.
+/// Shapes ([`Views`]) kept them, and shapes are kept for the run: 2.95
+/// million after three hours, some 250 more a second, 957 MB with the
+/// index (run 2026-11-27_12-29-00); at 4,194,304 every further view would
+/// have been a table entry, kept too. `VICTORY_PLACED_FILLER=1`: kept, as
+/// before.
+fn without_filler(unordered: bool, resource: &mut [u32; 14], desc: &mut [u32; 16]) {
+    static KEPT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *KEPT.get_or_init(|| std::env::var_os("VICTORY_PLACED_FILLER").is_some_and(|v| v == "1")) {
+        return;
+    }
+    let before = (*resource, *desc);
+    resource[1] = 0;
+    resource[13] = 0;
+    // Where the union starts and how many of its words the dimension's
+    // member uses (D3D12's layouts; an unknown dimension keeps them all).
+    let (start, used) = if unordered {
+        // Buffer 7, 1D 1, 1D array 3, 2D 2, 2D array 4, multisampled 0,
+        // multisampled array 2, 3D 3.
+        (2, match desc[1] { 1 => 7, 2 => 1, 3 => 3, 4 => 2, 5 => 4, 6 => 0, 7 => 2, 8 => 3, _ => 8 })
+    } else {
+        desc[3] = 0;
+        // Buffer 5, 1D, 3D and cube 3, 1D array and cube array 5, 2D 4, 2D
+        // array 6, multisampled 0, multisampled array and ray-tracing
+        // structure 2.
+        (4, match desc[1] { 1 | 3 | 10 => 5, 2 | 8 | 9 => 3, 4 => 4, 5 => 6, 6 => 0, 7 | 11 => 2, _ => 6 })
+    };
+    desc[start + used..10].fill(0);
+    desc[12..].fill(0);
+    if (*resource, *desc) != before {
+        FILLED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// The record words that name the view of placed memory at `address` with
 /// shape number `shape`.
 fn placed_words(shape: u32, address: u64) -> [u32; 2] {
@@ -1214,6 +1266,12 @@ impl Views {
         let at = self.shapes.len() as u32;
         self.shapes.push(shape);
         self.shape_index.insert(shape, at);
+        if let Some(last) = self.last_new.insert((shape.0, shape.1[0], shape.2[1]), shape) {
+            let pairs = last.1.iter().chain(&last.2).zip(shape.1.iter().chain(&shape.2));
+            for (n, (a, b)) in pairs.enumerate() {
+                self.changed[n] += u64::from(a != b);
+            }
+        }
         Some(at)
     }
 
@@ -1345,6 +1403,31 @@ pub(crate) fn views_kept() -> [u64; 8] {
         NAMED_WHOLE[0].load(Relaxed),
         NAMED_WHOLE[1].load(Relaxed),
     ]
+}
+
+/// For the memory line: placed views written with filler since the start
+/// ([`without_filler`]), and the words that most often differed between a
+/// new shape and the last new one of its kind, with how often: what still
+/// makes new shapes ("resource 4" is a word of the resource description,
+/// "view 6" one of the view's).
+#[cfg(all(windows, feature = "diagnostics"))]
+pub(crate) fn shape_changes() -> (u64, String) {
+    let views = views_read();
+    let mut words: Vec<(u64, usize)> = views.changed.iter().copied().zip(0..).filter(|w| w.0 > 0).collect();
+    words.sort_unstable_by(|a, b| b.cmp(a));
+    let said: Vec<String> = words
+        .iter()
+        .take(6)
+        .map(|&(n, k)| {
+            if k < 14 {
+                format!("resource {k} {n}x")
+            } else {
+                format!("view {} {n}x", if k - 14 < 10 { k - 14 } else { k - 12 })
+            }
+        })
+        .collect();
+    let said = if said.is_empty() { "none".to_owned() } else { said.join(", ") };
+    (FILLED.load(std::sync::atomic::Ordering::Relaxed), said)
 }
 
 impl View {
@@ -1590,7 +1673,8 @@ pub(crate) extern "system" fn create_placed_srv(
     desc: *const [u32; 16],
     handle: u64,
 ) {
-    if let (Some(resource), Some(desc)) = (words(resource), words(desc)) {
+    if let (Some(mut resource), Some(mut desc)) = (words(resource), words(desc)) {
+        without_filler(false, &mut resource, &mut desc);
         record(handle, View::Placed(false, resource, desc));
     }
 }
@@ -1601,7 +1685,8 @@ pub(crate) extern "system" fn create_placed_uav(
     desc: *const [u32; 16],
     handle: u64,
 ) {
-    if let (Some(resource), Some(desc)) = (words(resource), words(desc)) {
+    if let (Some(mut resource), Some(mut desc)) = (words(resource), words(desc)) {
+        without_filler(true, &mut resource, &mut desc);
         #[cfg(windows)]
         if crate::blocktwin::on() && crate::blocktwin::is_block_texture(&resource) {
             let caller = crate::object::caller();
@@ -1994,6 +2079,48 @@ mod tests {
         assert_ne!(constant_words(0x1000, 1 << 14), constant_words(0x1000, 64));
     }
 
+    /// The leak of run 2026-11-27_12-29-00: views that differ only in words
+    /// nothing of ours reads (what the title's stack held) are one shape,
+    /// and keep the words their dimension uses.
+    #[test]
+    fn filler_adds_no_shapes() {
+        if !inline() {
+            return;
+        }
+        let null = std::ptr::null();
+        let slots = [0u64; 4];
+        let at = slots.as_ptr() as u64;
+        // A 2D texture's shader view (dimension 4: four words of the union).
+        let mut resource: [u32; 14] = std::array::from_fn(|k| 0x5ef0_0000 + k as u32);
+        let mut desc: [u32; 16] = std::array::from_fn(|k| 0x7a80_0000 + k as u32);
+        desc[1] = 4;
+        (desc[10], desc[11]) = (0x4940_0000, 0xd);
+        for n in 0..1000u32 {
+            (resource[1], resource[13], desc[3], desc[8], desc[9]) = (n, n, n, n, n);
+            desc[12..].fill(n);
+            create_placed_srv(null, &resource, &desc, at);
+            let Some(View::Placed(false, r, d)) = view(at) else {
+                panic!("a placed view");
+            };
+            assert_eq!((r[1], r[13], d[3], d[8], d[9]), (0, 0, 0, 0, 0));
+            assert_eq!(d[12..], [0; 4]);
+            assert_eq!(r[2..13], resource[2..13]);
+            assert_eq!(d[..3], desc[..3]);
+            assert_eq!(d[4..8], desc[4..8], "the union words a 2D view uses stay");
+            assert_eq!(d[10..12], desc[10..12]);
+        }
+        let shapes = VIEWS.read().unwrap().shapes.iter().filter(|s| s.1[2..13] == resource[2..13]).count();
+        assert_eq!(shapes, 1, "one shape for 1,000 fillers");
+        // An unordered 2D view uses two words of its union (from word 2).
+        desc[1] = 4;
+        create_placed_uav(null, &resource, &desc, at);
+        let Some(View::Placed(true, _, d)) = view(at) else {
+            panic!("a placed view");
+        };
+        assert_eq!(d[2..4], desc[2..4]);
+        assert_eq!(d[4..10], [0; 6]);
+    }
+
     /// The leak of run 65: a title that writes constant buffer views and
     /// views of placed memory at ever new addresses adds nothing to the
     /// table; one shape stands for all the placed views alike.
@@ -2005,9 +2132,13 @@ mod tests {
         let null = std::ptr::null();
         let slots = [0u64; 4];
         let at = slots.as_ptr() as u64;
-        // A resource description and a view no other test uses.
-        let resource: [u32; 14] = std::array::from_fn(|k| 0x5ee0_0000 + k as u32);
+        // A resource description and a view no other test uses (without
+        // the filler words recording clears: `filler_adds_no_shapes`).
+        let mut resource: [u32; 14] = std::array::from_fn(|k| 0x5ee0_0000 + k as u32);
         let mut desc: [u32; 16] = std::array::from_fn(|k| 0x7a70_0000 + k as u32);
+        (resource[1], resource[13], desc[3]) = (0, 0, 0);
+        desc[12..].fill(0);
+        let resource = resource;
         let mine = |v: &View| match v {
             View::Constant(address, _) => (0x6_0000_0000..0x6_1000_0000).contains(address),
             View::Placed(_, r, _) => *r == resource,

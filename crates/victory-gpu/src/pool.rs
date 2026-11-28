@@ -30,7 +30,11 @@ use windows::core::{GUID, HRESULT, IUnknown, Interface};
 const BLOCK: u64 = 64 << 20;
 /// Blocks with nothing in them that are kept.
 const SPARE: usize = 2;
-/// The same while the card has room ([`room`]): 4 GiB of them.
+/// The same while the card has room ([`room`]), at most: 4 GiB of them. Of
+/// a card's budget one block per 2 GiB is kept ([`spares`]): 64 empty blocks
+/// were half of an 8 GB card, memory the system counts as ours that other
+/// programs then did not have (fxceless/victory-fork pull request 1500,
+/// "idle_pool_does_not_keep_four_gib_on_an_eight_gib_gpu").
 const SPARE_KEPT: usize = 64;
 /// The same of blocks of staging buffers, which are the PC's memory: run
 /// crash-1 held 5.2 GB of them.
@@ -39,7 +43,8 @@ const STAGING_KEPT: usize = 8;
 static SPARES: AtomicUsize = AtomicUsize::new(SPARE);
 
 /// Sets how many empty blocks stay, by the card's memory (budget and use):
-/// [`SPARE_KEPT`] below 85 % ([`crate::host::keep_freed`]), else [`SPARE`].
+/// one per 2 GiB of the budget (at most [`SPARE_KEPT`]) below 85 %
+/// ([`crate::host::keep_freed`]), else [`SPARE`].
 /// Asked once a second.
 pub(crate) fn room(memory: Option<[u64; 4]>) {
     if !crate::residency::on() {
@@ -70,7 +75,9 @@ pub(crate) fn room(memory: Option<[u64; 4]>) {
 
 fn spares(memory: Option<[u64; 4]>, keep: bool) -> usize {
     match memory {
-        Some([budget, used, ..]) if keep && u128::from(used) * 100 < u128::from(budget) * 85 => SPARE_KEPT,
+        Some([budget, used, ..]) if keep && u128::from(used) * 100 < u128::from(budget) * 85 => {
+            (budget.div_ceil(2 << 30) as usize).clamp(SPARE, SPARE_KEPT)
+        }
         _ => SPARE,
     }
 }
@@ -307,7 +314,13 @@ impl<B: Clone> Pool<B> {
     }
 
     fn give(&mut self, piece: Piece, now: u64) {
-        self.resting.push_back((now + REST, piece));
+        self.give_after(piece, now, REST);
+    }
+
+    /// [`Pool::give`] with a rest of `rest` ms (the same for every piece of a
+    /// pool: they are let out in the order they came back).
+    fn give_after(&mut self, piece: Piece, now: u64, rest: u64) {
+        self.resting.push_back((now + rest, piece));
     }
 
     /// Makes the pieces that rested long enough free, and lets go of empty
@@ -475,7 +488,7 @@ unsafe extern "system" fn release(this: *mut c_void) -> u32 {
                 }
                 Kind::Shared => {
                     SHARED_STATS[3].fetch_sub(gone.piece.len, Ordering::Relaxed);
-                    lock(&SHARED).give(gone.piece, now());
+                    lock(&SHARED).give_after(gone.piece, now(), shared_rest());
                 }
             }
         }
@@ -773,6 +786,21 @@ pub(crate) const SHARED_MAX: u64 = 1 << 20;
 /// Empty blocks of shared buffers kept (the PC's memory: 256 MiB).
 const SHARED_KEPT: usize = 4;
 
+/// Milliseconds a shared buffer's piece rests before it is cut again
+/// (`VICTORY_SHARED_REST_MS`, [`REST`] unless set).
+///
+/// A piece is at least 64 KiB (a buffer's placement), and about 4,000 are
+/// cut a second (run 45: 3.85 million in 16 minutes), so some 640 MB of the
+/// PC's memory rest at any time: 23 blocks (1.47 GB) held 611 MB of buffers.
+/// A shared piece comes back only when no list holds its buffer any more
+/// (each is reset after its run), and its block stays: one read early
+/// through an address an earlier list kept reads another buffer's bytes, it
+/// does not fault as a texture's would.
+fn shared_rest() -> u64 {
+    static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| std::env::var("VICTORY_SHARED_REST_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(REST))
+}
+
 static SHARED: Mutex<Pool<ID3D12Heap>> = Mutex::new(Pool::new(SHARED_KEPT));
 
 /// Since the start: shared buffers cut from blocks, asked for and not cut
@@ -979,7 +1007,13 @@ mod tests {
 
     #[test]
     fn empty_blocks_stay_while_the_card_has_room() {
-        assert_eq!(spares(Some([100, 84, 0, 0]), true), SPARE_KEPT);
+        const MIB: u64 = 1 << 20;
+        // One block per 2 GiB of the budget: 4 on an 8 GB card, not 64.
+        assert_eq!(spares(Some([8000 * MIB, 1000 * MIB, 0, 0]), true), 4);
+        assert_eq!(spares(Some([7179 * MIB, 6000 * MIB, 0, 0]), true), 4);
+        assert_eq!(spares(Some([24 << 30, 1 << 30, 0, 0]), true), 12);
+        assert_eq!(spares(Some([1 << 40, 1 << 30, 0, 0]), true), SPARE_KEPT);
+        assert_eq!(spares(Some([100, 84, 0, 0]), true), SPARE);
         assert_eq!(spares(Some([100, 85, 0, 0]), true), SPARE);
         assert_eq!(spares(Some([100, 10, 0, 0]), false), SPARE);
         assert_eq!(spares(None, true), SPARE);

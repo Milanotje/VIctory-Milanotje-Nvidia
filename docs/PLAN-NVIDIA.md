@@ -1,22 +1,26 @@
 # Plan: VIctory on NVIDIA (RTX 3070, 8 GB)
 
-Rewritten from scratch on 2026-11-27 (afternoon), after 33 runs, three independent studies of this repository
-and its runs (Dutch, `C:\Users\milan\Documents\Codex\2026-11-27\kan\outputs\`: the code study, the performance
-study, the port study and the buffer study) and a reading of four other forks. The plan before this rewrite,
-with the full history of every work package, is in git: `git show 2218b60:docs/PLAN-NVIDIA.md`.
+Rewritten on 2026-11-28 (day), after 45 runs, the leak hunt (run 45), offline checks of the translator and the
+driver's pipelines on this card, and a reading of four more forks. The plan up to run 44, with the full history of
+every work package, is in git: `git show 2283c5a:docs/PLAN-NVIDIA.md` (and before that `2218b60`).
 
-The PC: Ryzen 7 5800X (8 cores, 16 threads), 32 GB RAM, pagefile 32 to 48 GB, GeForce RTX 3070 8 GB (driver
-621.40), 1080p output, Windows 11, Series S profile (the world drawn at 1280x720 and upscaled).
+**The user's goals**, in this order: **RAM down to 16 GB** and **room left on the card**, so that a browser or a
+recorder does not push textures off it; **the picture as close to the console's as possible** (the focus since
+2026-11-28); then the **frame rate** (30 fps).
 
-Each fact says whether it was **measured** (in a run here), **read** (in the code) or is a **guess**. Code is
-named by file and function; line numbers move. Raw data: `out\runs\<time>\`.
+The PC: Ryzen 7 5800X (8 cores, 16 threads), 32 GB RAM, page file 32 to 48 GB, GeForce RTX 3070 8 GB (driver
+621.40), 1080p output, Windows 11. The Series S profile: the world drawn at 1280x720, DLSS to 1080p.
 
-Contents: 0 rules · 1 where it stands · 2 the plan · 3 work packages · 4 the runs · 5 other forks and studies ·
-6 reference.
+Each fact says whether it was **measured** (in a run here, or offline on this PC), **read** (in the code or in
+another fork) or is a **guess**. Code is named by file and function; line numbers move. Raw data:
+`out\runs\<time>\`. Work packages keep their names (A1, B10, C6, ...) across rewrites.
+
+Contents: 0 rules and how a run goes · 1 where it stands · 2 the plan (2.1 the next runs, 2.2 the tracks, 2.3 the
+test catalogue, 2.4 the picture, 2.5 the translation) · 3 work packages · 4 the runs · 5 other forks · 6 reference.
 
 ---
 
-## 0. Rules
+## 0. Rules and how a run goes
 
 ### Giving a work package to a session
 
@@ -25,630 +29,678 @@ Contents: 0 rules · 1 where it stands · 2 the plan · 3 work packages · 4 the
 
 ### Rules
 
-1. **The user starts the game; a session never does, also not when asked.** `game_scarlett_master.exe` is an
-   unsigned download. Allowed, because no code of the game runs: `victory config`, `inspect`, `shaders`,
-   `translate`, `warm` and `run` without `--execute`. `victory replay` resets this card's driver (K2): only
-   with the user's permission, game off.
-2. **The game's window stays in front during a run.** When it loses focus the layer suspends and ends the
-   title ("window closed: suspending the title", runs 31a and 32).
+1. **The user starts the game; a session never does, also not when asked** (`game_scarlett_master.exe` is an
+   unsigned download). Allowed, because no code of the game runs: `victory config`, `inspect`, `shader-info`,
+   `shaders`, `translate` (it reads the title's files), `warm`, and `run` without `--execute`. `victory replay`
+   resets this card's driver: only with the user's permission, game off. **Closing** the game when the user asks
+   is fine: the window ignores a close request, so end the `victory` process (`Stop-Process`) after 90 s;
+   `play-logged.ps1` still writes its summary.
+2. **The game's window stays in front during a run**: when it loses focus the layer suspends and ends the title.
 3. **Building**: `cargo build --locked --profile diag -p victory --features diagnostics` (about 1 minute,
-   `target\diag\victory.exe`). It fails while a run holds the exe; never build or test heavily while the user
-   measures.
+   `target\diag\victory.exe`). It fails while a run holds the exe. Never build or test while the user measures:
+   the PC has under 2 GB of RAM free during a run.
 4. **Before a commit**: `cargo test --workspace` and `cargo xtask policy`. The test
-   `xtask switches::documented_switches_are_read` fails when a document names a `VICTORY_...` switch the code
-   does not read. `watch::port7_tests::no_write_is_lost_with_port_7` and
-   `timeline::report::tests::real_waits_are_recorded_with_who_ended_them` fail now and then under load and pass
-   alone. **Nothing of the game is ever committed** (`docs/asset-policy.md`).
-5. **Measuring speed**: one change at a time, the same place (the first place after the intro), two minutes
-   standing still, compared with `scripts\compare-runs.ps1`. Runs with nothing changed spread from **94 to
-   112 ms**, and blocks of two minutes inside one long run from 95 to 107 ms. **A speed claim needs three runs
-   of each side, alternating** (baseline, candidate, baseline, ...), and a median outside the spread. One run is
-   enough for a picture check or a diagnostic. The p95 in our logs is of 5-second interval means: it hides
-   single hitches.
-6. **Picture check after every change to order, copies or readback**: the window (frosted glass), the phone,
-   faces in the cutscene, and a short walk, not only standing still.
-7. **New behaviour behind a switch** `VICTORY_...`, off by default, with a comment where it is read. A gain
-   confirmed by rule 5 goes into the NVIDIA profile (`scripts\play-logged.ps1`), later on by default (K6).
-8. **Translator changes**: bump `TRANSLATOR_VERSION` (`crates/victory-shader/src/lib.rs`) with any change to a
-   shader's DXIL, then `target\diag\victory.exe shaders` (about 3 minutes) before the next run. That run makes
-   the pipelines again: its timing does not count.
-9. **Git**: branch `a-publier`. Commit when the user asks, push (`git push origin a-publier`) when the user
-   asks. Messages in English with the measurement; in Windows PowerShell write the message to a file
-   (`git commit -F <file>`). Everything on GitHub in English; the conversation in Dutch.
-10. **Upstream** is the remote `upstream` (Belobug/VIctory-Belobug-AMD `a-publier`, merged last at `aaf0f31`).
-    Other forks are cloned beside this one (section 5); take a commit by `git cherry-pick --no-commit` after a
-    trial on a scratch branch, and name its source in the message.
+   `switches::documented_switches_are_read` (xtask) fails when a document names a `VICTORY_...` switch the code
+   does not read. Flaky under load, pass alone: `watch::port7_tests::no_write_is_lost_with_port_7`,
+   `descriptor::tests::records_copied_as_bytes_are_made_at_the_next_sync`,
+   `timeline::report::tests::real_waits_are_recorded_with_who_ended_them`. **Nothing of the game is ever
+   committed** (`docs/asset-policy.md`).
+5. **Measuring speed**: one change at a time, the same place (the first place after the intro), standing still,
+   `scripts\compare-runs.ps1`. Unchanged runs spread from **94 to 112 ms** (before DLSS). **A speed claim needs
+   three runs a side, alternating, or an A/B run** (section 2.3) confirmed by a second one. One run is enough for a
+   picture check, a diagnostic or a memory figure. Runs with `VICTORY_ALLOC_SITES=1` (a stack walk per followed
+   block) are never timing runs.
+6. **Measuring memory**: the memory lines every few seconds (`copystat: memory...`), the growth line
+   (`memory growth a minute over the last 10 minutes`), the memory map (every sixth memory line, or at once with
+   `scripts\ask.ps1 memory`), `stats.csv` (`private_gb` is commit, `working_gb` what is in RAM). Compare standing
+   still, at least ten minutes in the world.
+7. **Picture check after every change to order, copies, readback or what stays on the card**: the six shots of
+   section 2.4 as far as the run reaches them, at least the window (frosted glass), the phone, faces in the
+   cutscene, and a short walk.
+8. **New behaviour behind a switch** `VICTORY_...` with a comment where it is read. A gain confirmed by rule 5 or 6
+   goes into the NVIDIA profile (`scripts\play-logged.ps1`) or the launcher's defaults (D3).
+9. **Translator changes**: bump `TRANSLATOR_VERSION` (`crates/victory-shader/src/lib.rs`), then translate the
+   shaders (`victory shaders`, about 2 minutes) and make the pipelines (`victory warm --used`). Every bump makes the
+   driver compile every pipeline again (E2): gather translator changes into one bump.
+10. **Git**: branch `a-publier`. Commit and push (`git push origin a-publier`) when the user asks. Messages in
+    English with the measurement. Everything on GitHub in English; the conversation in Dutch.
+11. **Upstream** is the remote `upstream` (Belobug/VIctory-Belobug-AMD, merged last at `aaf0f31`). Other forks:
+    section 5; take a change by hand or by `git cherry-pick --no-commit`, and name its source.
 
 ### How a run goes
 
+The user starts it:
+
 ```powershell
-scripts\play-logged.ps1 -Exe C:\Games\CTA6-CL\game_scarlett_master.exe -More @{NAME='value'}
+scripts\launcher.ps1 -NoGui -Exe C:\Games\CTA6-CL\game_scarlett_master.exe [options of section 2.3]
 ```
 
-The NVIDIA profile in the script: `VICTORY_SHARED_POOL=1`, `VICTORY_PIPELINE_SLOW_WORKERS=5`,
-`VICTORY_CARD_ROOM_FOR_TARGETS_MB=1900`, `VICTORY_CARD_BUFFERS_MIN_MB=1`, `VICTORY_TEXTURE_MAX=512`,
-`VICTORY_TEXTURE_LOOK_MS=500`, and DLSS (`VICTORY_DLSS=1`) when NVIDIA's Streamline files are in
-`Documents\streamline` (`-NoDlss` leaves it off); `victory warm --used` runs before each start. All on top of the
-script's own set (`VICTORY_THIN=1`, `VICTORY_TEXTURE_NO_WAIT=1`,
-`VICTORY_AMBIENT=0.8`, ...). `-CaptureWorld` keeps pictures of world frames; `-Profile <from>,<to>` profiles.
+`scripts\launcher.cmd` (double-click) shows a window with every option and what this PC has; `-NoGui` takes the
+remembered choices (none are remembered now: `%LOCALAPPDATA%\victory\launcher.json` does not exist) and any option
+on the command line; `-PrintCommand` only shows what it would run. It starts `scripts\play-logged.ps1`, which still
+works alone (`-More @{NAME='value'}`). The NVIDIA profile in `play-logged.ps1`: `VICTORY_SHARED_POOL=1`,
+`VICTORY_PIPELINE_SLOW_WORKERS=5`, `VICTORY_CARD_ROOM_FOR_TARGETS_MB=1900`, `VICTORY_CARD_BUFFERS_MIN_MB=1`,
+`VICTORY_TEXTURE_MAX=512`, `VICTORY_TEXTURE_LOOK_MS=500`, DLSS when NVIDIA's Streamline files are in
+`Documents\streamline`, `VICTORY_D3D12_DRED=light`, `VICTORY_AMBIENT=0.8`; every run also gets `VICTORY_ASK_DIR`
+(`<run>\ask`) and `VICTORY_CAPTURE_TRIGGER=1`; `victory warm --used` runs before each start. The launcher adds
+`VICTORY_VRAM_HEADROOM_MB=512`.
 
-The session follows the run with the Monitor tool on `powershell -NoProfile -File scripts/watch-run.ps1`,
-checks `out\runs\<time>\settings.txt` for the switch, notes the local time when the user says they stand still
-("ik sta stil"), and compares after two minutes.
+The session follows it:
+
+1. Before the start: the Monitor tool on `powershell -NoProfile -File scripts/watch-run.ps1 -LiveSeconds 30`. It
+   waits for the run's folder, then reports each new kind of warning, a `LIVE` line every 30 s (the frame and its
+   parts, the submitting thread's waits, private bytes and growth, the write-combined bytes of the last memory map,
+   the card, host lists alive and idle, our lists waiting, the shared pool) and at once (`NOW`) each A/B phase,
+   each answer to an ask and each capture.
+2. **`out\runs\<time>\settings.txt` holds the switches of the run**: check that what the run is for is there.
+3. When the user says they stand still, note the local time. Ask for more as needed:
+
+   ```powershell
+   scripts\ask.ps1 memory        # the memory lines and the memory map now ("asked: memory")
+   scripts\ask.ps1 profile 20    # the busiest threads sampled for 20 s into out\runs\<time>\ask\profile-<n>.txt
+   scripts\ask.ps1 stacks        # every thread's stack, in stdout.log
+   scripts\ask.ps1 capture       # the next frame's picture and ops (with VICTORY_DUMP_TARGETS=1 the targets too)
+   ```
+
+   Not `memory` during a speed measurement: the map's walk takes about a second and slows other threads' memory
+   calls meanwhile.
+4. After two minutes (speed) or ten (memory): `scripts\compare-runs.ps1`, or `scripts\ab-summary.ps1` for an A/B
+   run (section 6).
+5. Write the result into section 4 and the work package.
 
 ---
 
-## 1. Where it stands (2026-11-27)
+## 1. Where it stands (2026-11-28)
 
 ### The frame
 
-- **Measured (runs 38 to 42, three a side)**: with DLSS **86.6 ms** a frame (11.5 fps, best run 78.0), without
-  94.3 ms (run 30: 94.5, p95 101). Run 3, before this work: 249 ms. 30 fps needs about 53 ms less. The figures
-  below are run 30's, before DLSS took the card's upscaling off.
-- **What sets it** (run 30 medians): the submitting thread works **86 ms** a frame and waits for the card 51 ms
-  of it; copying back 25 ms; the card is "96% busy". That number is the time the layer's work stands in the
-  card's queue, **not** shader or memory saturation: which pass costs most is not known yet (A3).
-- **Where the bytes go** (the buffer and port studies, runs 28 to 30): one title buffer of **21,045,760 bytes**
-  (`0x1412200`) is copied whole from title memory **twice a frame** (42 MB, 3.9 to 4.8 ms of CPU work in
-  `shadow.rs` `Shadow::update` → `update_free` → `copy`, the "copied whole" path for memory not watched), sent up
-  21 MB and read back 21 MB a frame: **46% of all host-copy traffic**. Sixteen compute programs bind it (UAV,
-  slot s0+88) next to a 1920x1080 output and 1280x720 inputs: the screen-sized pass after the world is drawn,
-  most likely the title's FidelityFX upscaler (A1, A2).
-- **Memory** (run 30, 11:57:04): private 23.7 GB of 32, free 2.6 GB; card 6.46 of a 7.08 GB budget. Windows
-  (copies of title memory ranges) 3,248 MiB over 3,092 MiB of title memory, 2,164 MiB of them ever copied
-  (C1). Host copies of textures whose title memory is gone: about 219 MiB (C2).
+- **Measured**: with DLSS 86.6 ms a frame, median over three runs (38, 39, 41), against 94.3 ms without (30, 40,
+  42); run 43 74.6 ms, run 44 85.6 ms (more draws), run 45 81.8 ms (with `VICTORY_ALLOC_SITES`, not a timing run).
+  Run 3, before this work: 249 ms. 30 fps needs some 50 ms less.
+- **What sets it**: before DLSS (run 30) the submitting thread worked 86 ms a frame and waited for the card 51 ms
+  of it; with DLSS (runs 38 to 42) it waited about 0 ms and worked 51 to 54 ms. Run 45: the frame line splits about
+  30 ms preparing, 33 to 38 ms on the card, 17 to 20 ms copying back; the submitting thread waited **36 ms a frame
+  for flights**, nearly all for two small fills of upload memory (A4, T8).
+
+### Memory (run 45, `2026-11-28_01-41-23`, standing still in the world)
+
+- **RAM**: 24.5 GB private (commit), 23.5 GB in memory, under 2 GB of the PC's 32 GB free. **The card**:
+  6,644 MB in use of a budget of 7,179 MB (**92 %**); `nvidia-smi` 7.14 GB with other programs.
+- **Where the RAM is** (the memory map): the title's own memory (its heaps 3,137 MB committed, 1,941 MB in memory;
+  views of its pages 3,565 MB in memory); **five private blocks of 1 GiB** (3,954 MB, all in memory; not ours: our
+  heap's biggest site is 136 MB); **write-combined memory 9,419 MB committed, 2,874 MB in memory, in 67 blocks of
+  64 MB and 110 of 32 MB**, none of which our own buffers explain (C6); the shared pool's 23 to 25 blocks of 64 MB
+  (1.5 GB); windows (host copies of title memory) 2.9 GB; files and mappings at host addresses 3.8 GB in memory
+  (mostly second views of title memory, the same pages); our own heap 1.65 GB.
+- **The command lists**: 2,046 host lists alive at the end of run 45, every one ever made, and 1,604 preludes.
+  **Measured** on this card (a throwaway test): a command allocator 12 KB, a closed list on a shared allocator
+  235 KB, **an open list on an allocator of its own 841 KB**, +21 KB a reset; an allocator keeps the room of its
+  busiest recording. VIctory-Fast's 7900 XTX: "lists' allocators 9 GB" of 40 to 46 GB.
+- **Leaks: none left.** The RAM leak (C5) is fixed and **confirmed** in run 45: standing still, private +1.6 to
+  2.1 MB a minute (before +20 to 40), our own allocations 0.0, the card 0.0, handles and threads flat. The card
+  never leaked (flat for three hours, run 33).
 
 ### What helped (kept)
 
 | Change | Measured |
 |---|---|
-| Pipelines made ahead (`victory warm --used`), pagefile 32-48 GB | baseline 249 ms; no more running out of commit |
-| `VICTORY_SHARED_POOL=1` (small shared buffers from pooled blocks) | 249 to 211 ms |
+| Pipelines made ahead (`victory warm --used`), page file 32 to 48 GB | baseline 249 ms; no more running out of commit |
+| `VICTORY_SHARED_POOL=1` | 249 to 211 ms |
 | `VICTORY_CARD_ROOM_FOR_TARGETS_MB=1900` | no more passes without room |
 | `VICTORY_CARD_BUFFERS_MIN_MB=1` (title buffers on the card from 1 MiB) | **165 to 100 ms**, the biggest step |
 | `VICTORY_TEXTURE_MAX=512` | 97 ms, no textures let go (loading screens blurry: B5) |
-| `VICTORY_TEXTURE_LOOK_MS=500` | p95 334 to 122 ms over a whole run; late textures 4.0 to 3.3 s |
-| Four patches from trustno1-coder (helper priority, fewer wake-ups, BC7 rotation, card copies from a list) | 97.3 ms; the submit thread 94 to 81 ms (within the spread, kept) |
-| Translator fix for `CS_AlphTransmissionPrefilterMip` (`2da4beb386509b77`) | **the window's frosted glass back**, the phone white; no cost (94.5 ms) |
+| `VICTORY_TEXTURE_LOOK_MS=500` | p95 334 to 122 ms over a run; late textures 4.0 to 3.3 s |
+| Four trustno1 patches; the window's translator fix (`2da4beb386509b77`) | 97.3 ms; frosted glass back |
+| DLSS in place of the title's upscaler (A5) | **94.3 to 86.6 ms**, three runs a side; hair much cleaner |
+| The trustno1 merge (volumetrics widened, raw view clamp, slot heaps, probe filter), translators 5 and 6 | squares on skin and hair gone (B7); three of four refused pipelines made |
+| The shapes leak fixed (`descriptor.rs` `without_filler`) | ~920 MB in three hours to nothing (C5) |
 
 ### What did not help (do not try again without a new reason)
 
-`VICTORY_LEVELS_ON_DEMAND=1` (card far over budget), `VICTORY_TEXTURE_ROOM_PERCENT=80` (black rooms),
-`VICTORY_SUBMIT_FRAMES=2` (no gain), `VICTORY_PLACED_ORDER=1` (fill wait halved, frame the same, more glitches),
-`VICTORY_CARD_BUFFERS_MB=1300` with `VICTORY_CARD_WINDOWS_MB=650` (no gain, 183 textures a minute let go),
-`VICTORY_SKIP_PIPELINES=c720c39d47924869` (was a stand-in for the window; not needed since run 30).
+`VICTORY_LEVELS_ON_DEMAND=1` (the card far over budget), `VICTORY_TEXTURE_ROOM_PERCENT=80` (black rooms),
+`VICTORY_SUBMIT_FRAMES=2`, `VICTORY_PLACED_ORDER=1` (more glitches), `VICTORY_CARD_BUFFERS_MB=1300` with
+`VICTORY_CARD_WINDOWS_MB=650` (183 textures a minute let go), the host FidelityFX upscaler (A1: faster, picture
+soft with artefacts), `VICTORY_SKIP_PIPELINES=c720c39d47924869` (diagnostic only). Offline: normalising the
+pipeline state fields D3D12 ignores (7 of 88,594 pipelines merge, E), kelvaroq's `0033` and one case of `0047` for
+the three programs of B4 (none more translated).
 
 ### What the user sees that is wrong
 
 | What | WP |
 |---|---|
-| About 10 fps | A1 to A4 |
-| The phone's screen is black (its app is drawn, but not shown) | B1 |
-| Faces of coloured blocks in the cutscene (the waitress, frame 2450 of run 31) | B2 |
-| The window in the cutscene shows too much of the room; no ray-traced light | B3 |
-| Lucia's mouth does not move | B4 |
-| Loading screens blurry | B5 |
-| Textures late after loading (3.3 s for those that wait for the game's streaming) | C4 |
+| RAM 24.5 GB; the PC near full during a run | C6 |
+| Textures glitch when another program takes video memory | C6 (headroom, built) |
+| Rooms and the shade side of faces lit by a stand-in, not by the title's ray-traced light | B10 |
+| Reflections far too bright and blue where rays miss (trustno1's finding; here a guess) | B11 |
+| Textures softer than on the console (cut to 512); loading screens blurry | B12, B5 |
+| The window's glass laid over Lucia; grainy hair against glass | B8 |
+| The phone's screen is black | B1 |
+| Faces of coloured blocks in the cutscene | B2 |
+| Lucia's mouth does not move | not known: B9, B17, a capture (B4) |
+| Textures late after loading, or old or black for a moment | C4, B13 |
+| About 12 fps | A3, A4 |
 
-### Built, not run yet (this session, uncommitted until the user asks)
+### Built, not run yet (uncommitted until the user asks)
 
-- **The host FidelityFX upscaler at any profile** (`apps/victory/src/run.rs`): with `VICTORY_FIDELITYFX_DIR`
-  set, AMD's PC `amd_fidelityfx_upscaler_dx12.dll` serves the title's FSR calls also on Series S (before: only
-  with `-Fsr4K`). A1.
-- **Nine fixes from the sley fork** (section 5): a use-after-free in `resource.rs` `alias_of` (the alias source
-  is now held while copied, `Held`, with `object::add_ref_alive`), null constant buffer views, unaligned shader
-  bytecode, dynamic slots after a split submission, and five translator fixes (unsigned conversions, f16
-  inline constants, SDWA sign extension, a voxel visibility shader's wave64 mask, immediate samplers chosen
-  across uniform branches). `TRANSLATOR_VERSION` 4: refill the shader cache before the next run.
-- **`VICTORY_TARGET_WATCH` looks at overlap** (B1): textures and views that share any memory with the watched
-  target, also those that start before it.
+Tests and the asset policy pass. **On by default**, so run 46 (T1) runs all of them at once:
+
+| What | Where | Switch | Expect |
+|---|---|---|---|
+| Room on the card for other programs | `host.rs` `vram_headroom` | `VICTORY_VRAM_HEADROOM_MB` (0; the launcher 512) | ~0.5 to 1 GB more free; fewer textures at once |
+| Empty texture blocks kept: one per 2 GiB of budget (4 here), not 64 | `pool.rs` `spares` | always | up to 3.8 GB less empty video memory held below 85 % |
+| Idle host lists let go after 10 s (the newest 32 kept) | `list.rs` `recycle`, `park`, `stale` | `VICTORY_LIST_IDLE_MS` (10,000; 0 off) | RAM: their allocators and preludes |
+| Our lists waiting for a recording let go the same way | `list/thin.rs` `give_back_list` | with `VICTORY_LIST_IDLE_MS` | the lists a loading screen needed no longer stay for the run |
+| New host lists left open for the title's reset (trustno1 `a7b8667`, by hand) | `host.rs` `leave_open`, `still_left_open` | `VICTORY_FRESH_OPEN=0` undoes it | about 1 ms a frame off the submitting thread |
+| A submission's batch kept per thread (trustno1 `19720fe` in part, by hand) | `host.rs` `KeptBatch` | always | its tables not grown anew 16 to 28 times a frame |
+| Title pipelines with the same shaders and state share one host pipeline while it lives | `pipeline/make.rs` `shared` | `VICTORY_PIPELINE_SHARE=0` undoes it | fewer pipeline objects and loads |
+| Lists' `Indirects`, `states`, `notes` give back room four times too big | `host/indirects.rs`, `HostList::reset` | always | the last creep `memory by site` found |
+| The heap pass's slots deduped (VIctory-Fast `79a92c7`) | `draw.rs` `heap_buffer_pass` | always | CPU: no slot looked at twice |
+| Asks while the title runs (memory, stacks, profile) | `apps/victory/src/run.rs` `asks`; `scripts/ask.ps1` | `VICTORY_ASK_DIR` (set by `play-logged.ps1`) | section 0 |
+| The capture trigger in every run | `capture.rs` | `VICTORY_CAPTURE_TRIGGER=1` (set by `play-logged.ps1`) | `scripts\ask.ps1 capture` |
+| A refused wave64 program names the instruction | `victory-shader` `emit/mod.rs` `say_lane_refusal` | diagnostics builds | `compute wave operation at ...` |
+| Heap profile by call site; growth line with handles; `memory, placed views` | `copystat.rs` | `VICTORY_ALLOC_SITES=1` for the profile | names what still grows |
+| The launcher; `watch-run.ps1 -LiveSeconds`, `-Replay`; `ab-summary.ps1` | `scripts/` | | section 0, 2.3 |
+
+**Off by default**, for runs of their own (section 2.3):
+
+| What | Where | Switch | Expect |
+|---|---|---|---|
+| Host lists fitted to recordings: a recording takes the idle list whose allocator has its room already | `list.rs` `fit`, `fresh_list`; `list/thin.rs` `back_list`; `host/rec.rs` `uses`, `room` | `VICTORY_LIST_FIT=1` | RAM and commit: the write-combined blocks (C6) |
+| A recording's list of ours goes back once its submission took what it recorded | `list/thin.rs` `Recording::sent`; `queue/behind.rs` `unfold` | `VICTORY_THIN_BACK_EARLY=1` | fewer host lists alive (run 45: 2,046) |
+| Shared buffers' pieces rest shorter | `pool.rs` `shared_rest` | `VICTORY_SHARED_REST_MS` (2,500) | at 1,000 about 380 MB less held by the shared pool |
 
 ---
 
 ## 2. The plan
 
-Three tracks, in this order of value. Within a track, top to bottom.
+### 2.1 The next runs
 
-**A. Frame rate.** The card's queue is full and the submitting thread waits on it, so first take work off the
-card, then off the submitting thread.
+| Run | Test | Start it with | For |
+|---|---|---|---|
+| **46** | **T1** | `scripts\launcher.ps1 -NoGui -Exe C:\Games\CTA6-CL\game_scarlett_master.exe` | everything built that is on by default (section 1), against run 45; and the first pictures of the six shots (2.4) |
+| 47 | T23 | the same with `-RayTracing` | the title's own ray-traced light (B10): the biggest step towards the console's picture |
+| 48 | T2 | `-Extra 'VICTORY_LIST_FIT=1; VICTORY_THIN_BACK_EARLY=1'` | the write-combined memory and the host lists (C6) |
+| 49 | T3 | `-Extra 'VICTORY_D3D12_DRED=faults'` | breadcrumbs' memory and cost (C6) |
+| 50 | T8 | `-Extra 'VICTORY_AB=10,VICTORY_FILL_TITLE'` | the 36 ms a frame waiting for flights (A4) |
 
-1. **A1** the host FidelityFX upscaler (built; needs AMD's DLL from the user) — the largest single candidate.
-2. **A2** the 21 MB buffer's two whole copies a frame — if A1 does not remove it.
-3. **A3** rank the card's passes by time (the timeline and GPU timing) — to choose the next target by
-   measurement, not by guess.
-4. **A4** the submitting thread (the fill wait F6, the heap pass, patch 2's misses) — once the card has room.
-5. **A5** DLSS in place of FSR (foxhound/trustno1) — a picture choice after A1.
+Run 46 in detail: the user goes to the first place after the intro and stands still for ten minutes; the session
+asks `scripts\ask.ps1 memory` after two and after nine minutes, and `scripts\ask.ps1 profile 20` once in between
+(E5). Read: private and working set and their growth, the write-combined bytes, `host lists alive` (run 45: 2,046),
+`host lists idle now ... let go`, `lists of ours waiting ... let go`, `shared` on `host pipelines all made`,
+`new host lists ... left open per frame`, the card in use and `video memory` (headroom), textures let go and late,
+the frame against runs 38 to 42 (DLSS, the same build otherwise). A picture check (rule 7) and the six shots.
+If something breaks: `VICTORY_LIST_IDLE_MS=0`, `VICTORY_FRESH_OPEN=0` and `VICTORY_PIPELINE_SHARE=0` take the
+three riskiest back one by one.
 
-**B. Picture.** One run each, judged by the user.
+### 2.2 The tracks
 
-1. **B1** the phone's screen. 2. **B2** faces of coloured blocks (`VICTORY_TEXTURE_NO_WAIT=0`). 3. **B3** the
-window's reflection layer. 4. **B4** the six refused and three untranslated compute programs (wave64), and the
-mouth. 5. **B5** sharp loading screens. 6. **B6** the light in shade.
+**C. Memory: RAM to 16 GB, room on the card.** T1, T2, T3, T4, T5, T6, T7 (section 2.3); then C6's next code
+(a texture's lower levels instead of none when the card runs short: kelvaroq `0054`, fxceless `2eade68`; preludes
+from a pool once it is known how many are in flight); C4 (textures late after loading); C2 (host copies of textures
+whose memory is gone).
 
-**C. Memory and loading.** 1. **C1** RAM: the window grid. 2. **C2** VRAM: textures whose memory is gone.
-3. **C3** dynamic slots in long sessions. 4. **C4** textures late after loading.
+**B. The picture: as close to the console's as possible.** Section 2.4. Order: B10 (the title's own ray-traced
+light: a run first, nothing to build), B11 (reflections without rays until B10 holds), B12 (textures as sharp as on
+the console), B9 (the pipelines of device method `0x1c8`), B17 (a refused effect), then B8, B1, B13, B2, B14, B4
+(the console's own upscaler), B15, B16.
 
-**D. Tools and defaults.** D1 the measuring protocol, D2 `compare-runs.ps1` fixes, D3 the traffic counter's
-cost, K6 the profile as defaults for small cards, K2 the replay.
+**A. Frame rate.** A4 first (T8: the wait for flights; then T9 to T12), A3 (rank the card's passes with
+`VICTORY_GPU_TIMING`), E5 (the list calls).
 
-### Next three steps
+**E. The translation: shaders, pipelines, list calls.** Section 2.5.
 
-1. **DLSS (A5) done**: 94.3 to 86.6 ms over three runs a side, in the profile. Next for frame rate: the submit
-   thread (A4, 51 to 54 ms of work a frame with DLSS) and A3 (what still fills the card).
-2. **Loading (C4)**: two runs with `-TextureStore` (the first fills the store, the second shows whether the
-   cutscene's textures come at once); the launcher now makes the pipelines before every start.
-3. **RAM (C1)**: `VICTORY_WINDOW_KB=1024`, one change, against the run before it. Then B1 and B2 (the phone,
-   `VICTORY_TEXTURE_NO_WAIT=0` for the faces), and A3 (rank the card's passes).
+**D. Tools and defaults.** D1 the measuring protocol, D2 the tools that read runs, D3 the profile and the
+launcher's defaults for 8 GB cards once measured.
+
+### 2.3 The test catalogue
+
+Every switch here is read by the code in this tree; none needs a build. Settings go after the launcher's command
+of section 0 (`-Extra` takes several, separated by `;`). Memory tests: ten minutes standing still at the first
+place after the intro, against T1 or run 45 (rule 6), one run each. Speed tests: an A/B run or three runs a side
+(rule 5).
+
+**A/B runs** (diagnostics builds; none made here yet). `-Extra 'VICTORY_AB=10,<switch>'` turns the switch on and
+off every 10 s at a present, in the same scene, and logs each phase's frame times (`A/B phase n bits b on [..]`,
+the phase's first second left out). `scripts\ab-summary.ps1 out\runs\<run> -From <hh:mm:ss> -To <hh:mm:ss>` groups
+the phases of world frames by what was on, and with one switch sets each phase against the one before it
+("paired": drift in the scene counts less). Ten minutes standing still are some 60 phases. A gain holds when the
+grouped medians and the paired median agree and it is faster in most pairs; a second A/B run (or rule 5) confirms
+it. Two switches at once (`VICTORY_AB=10,<a>,<b>`) cycle through the four combinations, without the paired line.
+What can change this way (`ab::pick` in the code; named in `VICTORY_AB`, a switch no longer goes by its own
+variable): `VICTORY_FILL_TITLE` (on: `=2`), `VICTORY_LANE_CORE`, `VICTORY_CACHE_CORES`, `VICTORY_JOIN_BARRIERS`,
+`VICTORY_JOIN_PARTS`, `VICTORY_ASYNC_SUBMIT`, `VICTORY_ASK_NORESET`, `VICTORY_ASK_SPREAD`, `VICTORY_UP_QUEUE`,
+`VICTORY_SYNC_FINE`, `VICTORY_SYNC_IN_PLACE`, `VICTORY_SPANS_QUICK`, `VICTORY_GUARD_HOT`, `VICTORY_PORT_GUARD`,
+`VICTORY_PORT_GUARD_PLAN`, `VICTORY_PORT_JOURNAL`, `VICTORY_KEEP_SHOWN` (on: `2`, off: `0`),
+`VICTORY_PLACED_ORDER`, `VICTORY_SHOW_NEW_LATER`, `VICTORY_UPLOAD_AHEAD`, `VICTORY_POOL_SMALL`,
+`VICTORY_METER_THREAD`. Memory switches cannot be tested this way:
+what they keep or free stays across phases.
+
+| # | Goal | Settings | Why (evidence) | Read | Risk |
+|---|---|---|---|---|---|
+| T1 | RAM, card | none | everything of section 1 that is on by default; never run | section 2.1, run 46 | textures go once the card is past ~85 % of the smaller budget |
+| T2 | RAM | `-Extra 'VICTORY_LIST_FIT=1; VICTORY_THIN_BACK_EARLY=1'` | 2,046 host lists alive at the end of run 45; 9.4 GB of write-combined memory none of ours explains (C6) | the `memory map`'s write-combined bytes and groups, `host lists alive`, `exchanged for one that fits`, `lists of ours waiting` | a recording submitted again without a reset runs nothing (it ran an empty list before) |
+| T3 | RAM, speed | `-Extra 'VICTORY_D3D12_DRED=faults'` | the profile's `light` has the runtime write a breadcrumb after every command of every list and keeps `Indirects` for the report (250 MB of our heap in run 45); `faults` keeps only the faulting address, "next to nothing" (`host.rs` `dred_faults`) | private bytes; whether the five 1 GiB blocks or the groups of the `memory map` shrink; the frame | a device loss tells only the address: keep `light` for runs that hunt one |
+| T4 | RAM | `-Extra 'VICTORY_SHARED_REST_MS=1000'` | the shared pool held 1,472 MB for 611 MB of buffers, some 640 MB of it pieces resting 2.5 s (C6) | `shared buffers from blocks` (blocks alive, MB held) | a list that reads a buffer through an old address reads another's bytes (no fault): picture check |
+| T5 | RAM | `-WindowKb 1024`, then `-WindowKb 1024 -WindowTails` | of 3,248 MB of windows 2,287 MB were ever copied from title memory; 2,248 MB are windows of asks without a length (C1) | `memory, windows`, `memory, what holds it`, the refreshes' time | more, smaller windows: more refreshes |
+| T6 | RAM | `-Extra 'VICTORY_RESIDENCY=1'` | cool_fox's budgets (`residency.rs`): with 32 GB, under 3 GiB of free RAM (run 45: 1.95 GB) texture prefetch at most 64 MiB a frame, idle scratch and staging blocks let go | the memory lines, textures late, the frame | memory given back that the card may still read (why `VICTORY_KEEP_FREED` keeps it: two device losses on 2026-11-25); later textures. After T1 to T5 |
+| T7 | card | `-Extra 'VICTORY_TEXTURE_BUDGET_MB=<n>'` (VIctory-Fast `d32bc4f`), only if T1 still has textures pushed off | caps the host copies of textures picked by index instead of 90 % of the budget | `video memory`, textures let go and late | blurrier or later textures |
+| T8 | speed | `-Extra 'VICTORY_AB=10,VICTORY_FILL_TITLE'` | run 45 waited 36 ms a frame for flights, for two small fills of upload memory (A4); before THIN `=2` measured 88.8 against 100.5 ms | `ab-summary.ps1`; the `waited for flights` lines | a constant a flight's shader really writes is read as it was before: flicker or wrong light, picture check |
+| T9 | speed | `-Extra 'VICTORY_AB=10,VICTORY_LANE_CORE'` | the submitting thread is what a frame waits for (A4); it shares 8 cores with the title's threads and 8 that translate lists | `ab-summary.ps1`, `preparing per frame` | fewer cores for everything else |
+| T10 | speed | `-Extra 'VICTORY_AB=10,VICTORY_ASK_NORESET'`, then `VICTORY_ASK_SPREAD` | the submitting thread asked the write watch 3.9 to 4.1 ms a frame (run 45) | `ab-summary.ps1`, `asking the write watch` | none known (the same pages answered) |
+| T11 | speed | `-Extra 'VICTORY_AB=10,VICTORY_JOIN_BARRIERS'` | a replay saved 2.4 of 79.5 ms by joining barrier calls (`host/rec.rs`) | `ab-summary.ps1` | none known |
+| T12 | speed (card) | `-Extra 'VICTORY_AB=10,VICTORY_UP_QUEUE'` | what changed in copies on the card goes up on a copy queue, not in front of the drawing queue's lists (a replay: about 5 ms of the drawing queue); counts once the card is the limit, after T8 | `ab-summary.ps1`, `on the GPU` | none known |
+| T13 | speed | `-Extra 'VICTORY_THIN_THREADS=6'` against 8 (three runs a side) | run 45 translated 38,700 list calls in 424 ms of all threads a frame (inflated by `VICTORY_ALLOC_SITES`) | the THIN line, the frame | recordings translated later |
+| T14 | speed | `-Extra 'VICTORY_D3D12_BACKGROUND=0'` (the first minutes in the world) | the driver compiles shaders again on background threads for minutes after pipelines are made; on AMD (run 54) 1,000 to 1,200 against 830 to 950 ms a frame. Works only in Windows' developer mode (E6) | the log line `ok=`; the frame in the first minutes | the card may keep less optimised shaders |
+| T15 | picture | `-Extra 'VICTORY_AB=10,VICTORY_KEEP_SHOWN'` | a slot written with a new texture shows the old one of the same dimension until the new one is up (default `1`: only one of the same kind) (B2, C4) | pictures while the world loads | a wrong texture for a moment instead of a neutral one |
+| T16 | picture | `-Extra 'VICTORY_TEXTURE_NO_WAIT=0'` | faces of coloured blocks in the cutscene (run 31; B2) | the cutscene | textures later |
+| T17 | picture | `-TextureMax 1024` (after T1) | sharper textures (B12); run 8 without a cap let 2,387 textures go a minute, with the headroom and the spare blocks it may now fit | shots (1) and (4); `textures let go` a minute; the card in use | textures let go, rooms black |
+| T18 | picture | `-Extra 'VICTORY_TEXTURE_MAX=auto'` (no number: the layer's own rule, 1024, then 512 from 92 % of the budget and 256 from 97 %) | the rule the profile replaced; with more room it may hold 1024 most of the time | as T17 | as T17 |
+| T19 | picture | `-Upscaler title` (the title's own FidelityFX, as on the console) against DLSS | which looks more like the console (B14); without DLSS the three programs of B4 are missing | hair, edges, the window; the frame | slower, softer |
+| T20 | picture | `-DlssPreset k`, then `-DlssPreset e`, against the default | sharpness and ghosting on moving hair (B14) | shots (2) and (6) | none known |
+| T21 | picture | `-Console series-x` (drawn at 1920x1080) with DLSS | closer to the Series X (B14) | the shots; the frame and the card's memory | card time and memory |
+| T22 | picture | `-Extra 'VICTORY_AMBIENT=1'`, then `0.6`, against the profile's 0.8 | how bright the stand-in for the title's light is, until B10 holds | shots (3) and (6) | none |
+| T23 | picture | `-RayTracing` (`VICTORY_BVH_BUILDER=1`) | the title's own light, reflections and shadows (B10); every builder pipeline is made on this card (checked offline) | shots (3), (4), (6); `dropped ... a stage of the ray-tracing structure builder` goes to 0; the warning `the ray-tracing structure builder rests`; the card's time | slower (a third on AMD); a device loss is possible (B10) |
+| T24 | picture | the reflection stand-in's switch, once B11 is ported (named `..._AMBIENT_SPECULAR=<share>[,<sky>]` in trustno1's tree) | the sky's light in reflections where rays miss (B11) | eyes, floors, windows on shots (1) and (6) | off by default there |
+
+### 2.4 The picture: as close to the console's as possible
+
+**The reference.** On the console the title lights its world by ray tracing (`docs/fork-ray-tracing.md`, read):
+the indirect light (probes, bounce), the reflections, and the shadows of lamps and sun. It builds and refits its
+dynamic structures every frame with the 52 compute programs of `XboxBvhBuilder.dll` and traces them in 64 programs
+of its own (no ray-tracing API: compute shaders and one hardware node test, which this fork emulates). Its
+textures are whole (no cap), streamed in as the player moves; it upscales with its own FidelityFX to 1080p
+(Series S) or more (Series X), at 30 frames a second. Everything below is measured against that.
+
+**Where the picture here differs, and why.**
+
+| What differs | Cause | Evidence | WP |
+|---|---|---|---|
+| Rooms, the shade side of faces, lamp-lit places: light that is not the title's | no ray tracing: every ray misses; `VICTORY_AMBIENT=0.8` (the profile) puts an estimate in place of the title's diffuse light (`ambient.rs`); without it they are black (run 10) | read; measured (run 10) | B10 |
+| The builder off on this card | only because `VICTORY_BVH_BUILDER` is unset (`pipeline.rs` `builder_runs`): all 52 builder programs translate and make pipelines on the RTX 3070, and every program of `shaders.rpf` but the 195 unused geometry shaders translates at 32 lanes | measured offline (2026-11-28); runs 44 and 45: 250 builder stages dropped a frame, as the switch says | B10 |
+| Reflections far too bright and blue: eyes glowing blue-white, blue patches on floors, windows washed out | every reflection ray misses, and `CS_RayMiss` (`06bb6e728c7c99bf`) writes the sky's light into the rays' texture, 100 to 1,000 times the room's | read (trustno1 `2db59d4`, measured in their capture `haze2`); here a guess: the overexposed window of run 8, the bright rim on hair against glass (B8) | B11 |
+| Lamp and sun shadows that are ray traced: missing or soft | as above | read (fork-ray-tracing.md); not looked at here | B10 |
+| Textures softer everywhere, loading screens blurry | `VICTORY_TEXTURE_MAX=512` in the profile (the 8 GB card) | measured (runs 8, 11; the user's notes) | B12, B5 |
+| Pipelines the title asks for through device method `0x1c8`, never made | not implemented: the title "goes without this pipeline"; 16,384 calls or more by run 45 | measured (counts); whether the title then makes them another way is not known | B9 |
+| (not a difference) device method `0x218` | a lookup of precompiled compute pipelines: on a miss the title makes the pipeline from its shader at `0x1f0` | read (kelvaroq `0047`) | B9 |
+| A visual effect missing: `vfx_triangleClip:CS_CollectTriangles_Meshlets` (`6b82bc7d`) | the driver refuses its pipeline (`E_INVALIDARG`); guess: its own shared memory is the host's whole 32 KiB and the translator's exchange words come on top | measured (runs 44, 45) | B17 |
+| The phone's screen black; glass black or wrong | shader writes into textures the title placed itself are not mirrored ("placed unordered texture view not mirrored (null: writes through it are lost)") | measured (the warning in every run); the link not proven | B1 |
+| The window's glass over Lucia, grainy hair against glass | the glass draws test depth EQUAL on a depth target whose source already has the cut; the bright reflections above may add to it | measured (captures of 2026-11-27) | B8 |
+| Textures late after loading, wrong or black for a moment | streaming waits (3.3 s), slots that show zeros meanwhile, 200 textures a run "changed after its upload with nothing to tell of it", 13 kinds of "placed texture view with no texture at its address" | measured (run 45) | B13, C4 |
+| Faces of coloured blocks in the cutscene | not known | seen (run 31) | B2 |
+| Three compute passes of the title's own FidelityFX upscaler missing (only without DLSS) | `amd_fidelityfx_upscaler_xbox.dll` at `0x7e680`, `0x8e6e0`, `0x95020`: a branch on a lane mask's condition in a group of 64 written for 64-lane waves | measured offline | B4 |
+| Hair and edges cleaner than on the console | DLSS in place of the title's FidelityFX | measured (A5) | B14 |
+| The Series S picture (1280x720 drawn, 1080p out) | the profile; the Series X profile draws more | read | B14 |
+| Light too bright or dark after walking indoors; far objects flicker | inherited from the 7900 XTX fork's list | reported there | B15 |
+| Brightness and colour of the output | the swap chain is SDR here; whether the title outputs HDR on the console is not known | read (no colour space in `dxgi.rs`) | B16 |
+| (checked, no difference) the samplers | filter, anisotropy (1 to 16), LOD bias and clamps as the title gives them (`sampler.rs`) | read | none |
+
+**Order and why.** B10 changes the most: the title's own light, reflections and shadows. Nothing has to be made
+first (checked offline): its first step is T23 (run 47), then the builder's known gaps; it costs the card time
+(about 40 ms a frame more on the RX 7900 XTX). Until it holds, B11 takes the worst of the missing rays out of the
+reflections for under 0.15 ms a frame. B12 is the sharpness; it competes with the memory work for the card. B9 may be
+nothing (if the title makes those pipelines another way) or a whole class of draws. B4 matters only for the
+console's own upscaling (B14).
+
+**How a picture is compared.** Fixed shots, the same in every run: (1) the opening's window shot from outside; (2)
+Lucia in the playable room, side view, the pane's edge across the hair above the ear (B8, frame 4800 of run
+`2026-11-27_22-50-13`); (3) the room lit by its lamps; (4) the courtyard in daylight; (5) the phone in the
+cutscene; (6) a face in shade. At each, `scripts\ask.ps1 capture` saves the frame (with
+`-Extra 'VICTORY_DUMP_TARGETS=1'` the render targets too); put the pictures of two runs side by side. If the user
+has pictures of the same shots from the console (an own Xbox, or a recording), they go in `out\reference\`
+(git-ignored) and are the yardstick. Light and reflections are judged on (3), (4) and (6); textures on (1), (4) and
+the loading screen; B8 on (2).
+
+### 2.5 The translation: shaders, pipelines, list calls
+
+Measured offline on 2026-11-28, and read against NVIDIA's and Microsoft's advice:
+
+| Step | Measured | What follows |
+|---|---|---|
+| Console programs to DXIL (`victory shaders`) | 26,084 programs of `shaders.rpf` in 102 to 112 s on 16 threads; at run time they come from the shader cache | not a limit; only a new translator version makes them again |
+| The clean-up passes over the DXIL (`VICTORY_SHADER_OPT`) | none: 172.6 million host instructions; the default (`63`): 100.0 million (-42 %); with pass 64 (`127`, four dword loads as one): 98.4 million (-1.6 % more). Per program some 3,900 instructions: arithmetic 45 M, selects 12 M, bit casts 12 M, math calls 11.5 M, extracts 6 M (`VICTORY_SHADER_CENSUS`) | pass 64 is little; the selects and bit casts are where a smaller translation would come from (E4) |
+| DXIL to the card's code (the NVIDIA driver) | 1,291 slow pipelines in `slow-pipelines.txt`: median 1.7 s, p90 4.3 s, longest 30 s, 50 minutes in all the first time; from the driver's cache some 8 ms | the cache must hold them (E1), and every translator version compiles them again (E2) |
+| The driver's cache | `%LOCALAPPDATA%\NVIDIA\DXCache` 3.29 GB in 134 files | forums report the D3D12 cache stopping near 4 GB unless the control panel's "Shader Cache Size" is raised (anecdotal) |
+| Pipelines the title makes twice | each creation made a host pipeline of its own, also for the same shaders and state; now one per key while it lives (`VICTORY_PIPELINE_SHARE`) | built: `title_pipelines` and `shared` on the line `host pipelines all made` say what it saves |
+| Fields that do not count, set alike (NVIDIA's advice) | this PC's pipeline book: 88,594 different pipelines, 88,587 with those fields set alike | the title's states are consistent already: not done |
+| List calls translated at run time (`VICTORY_THIN`) | run 45: 38,700 calls a frame in 424 ms of all threads (inflated by `VICTORY_ALLOC_SITES`); 6 us a call on the 12900K | the biggest of the three at run time (E5) |
+
+Already as advised: pipelines made on worker threads at the lowest priority, one worker for passes over the screen,
+a wait budget a frame (NVIDIA: create pipeline state objects on worker threads, at idle priority when there is no
+hurry); a pipeline library filled by miss and update (`host-pipelines.bin`, mapped, its pages let go after the
+loads); root signatures 1.1. Not for this layer: `all_resources_bound` (bit 8 of the DXIL shader flags: the layer
+reads zeros through null slots on purpose), and data or descriptors marked static in the root signature (the layer
+writes descriptors at submission, and shaders write what later draws of the same list read).
+
+Sources: NVIDIA, [Advanced API Performance: Pipeline State Objects](https://developer.nvidia.com/blog/advanced-api-performance-pipeline-state-objects)
+and [Shaders](https://developer.nvidia.com/blog/advanced-api-performance-shaders); Microsoft,
+[background shader optimizations](https://devblogs.microsoft.com/directx/background-shader-optimizations/);
+forum reports on the D3D12 cache size ([NVIDIA forum](https://forums.developer.nvidia.com/t/pre-compiled-shader-cache-cleaned-by-nvidia-driver-causing-stutter-when-launching-vulkan-apps/336196),
+[AVSIM](https://www.avsim.com/forums/topic/664673-nvidia-dx-cache-location/)).
 
 ---
 
 ## 3. Work packages
 
-### A1: The host FidelityFX upscaler
-
-- **Why**: on Series S the title upscales 1280x720 to 1920x1080 with AMD's FidelityFX, and the console library
-  (`amd_fidelityfx_upscaler_xbox.dll`, loaded by the title) runs here as translated console shaders on the card.
-  **The sley fork measured** on an RTX 4070 Ti, Series S, prison prologue: **GPU 158 to 32-42 ms a frame, 4.6 to
-  10-12 fps**, no device removal (its commit `b3c5098`). And our 21 MB buffer (A2) is bound by sixteen compute
-  programs next to a 1920x1080 output and 1280x720 inputs: very likely this library's work (**guess**, checked
-  in step 3).
-- **Read**: `crates/victory-hle/src/modules/fidelityfx.rs` serves `amd_fidelityfx_loader_xbox.dll`'s API with the
-  PC DLL (FSR 4.1.2 where AMD offers it, else FSR 3.1: on an RTX 3070 it is 3.1); the work is recorded on the
-  host list behind the title's (`crates/victory-gpu/src/external.rs` `record`, which with `VICTORY_THIN` waits
-  for the list's earlier calls to be translated: `list/thin.rs` `for_external`). Until now only `-Fsr4K`
-  (Series X at 4K) used it; **built**: `run.rs` uses it whenever `VICTORY_FIDELITYFX_DIR` is set.
-- **What the user does**: download AMD's signed DLL from AMD's own GitHub, the FidelityFX SDK v2.4.0,
-  `Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll`
-  (https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/v2.4.0/Kits/FidelityFX/signedbin), into a
-  folder outside the repository, e.g. `C:\Users\milan\Documents\fidelityfx\`. It is AMD's, not part of this
-  repository.
-- **Run 34** (one run, picture and function):
-  `-More @{VICTORY_FIDELITYFX_DIR='C:\Users\milan\Documents\fidelityfx'}`. The log must say
-  `FidelityFX: selected PC upscaler` with the version. Check: the picture (sley saw **banding around lights**
-  with FSR 2 and 3, not with FSR 4 emulated), the frame line's "on the GPU", the card's busy share, and whether
-  the 21 MB buffer is still in the traffic line (`bytes of host copies over the bus per frame`, length
-  `0x1412200`).
-- **Then** three runs each side (rule 5). If it wins: into the profile, with a note in the launcher on where the
-  DLL comes from. If the banding is bad: A5 (DLSS), or the RCAS sharpening switch from sley
-  (`c8f0028`, not ported).
-- **Done when**: frame median beyond the spread in three-and-three, the picture accepted by the user.
-- **Run 34** (`2026-11-27_15-52-39`, the DLL in `C:\Users\milan\Documents\fidelityfx\`, AMD-signed, 4.1.2.4555):
-  AMD offers this card FSR **3.1.6**; one context, 1280x720 to 1920x1080, flags `0x29` (HDR, inverted depth,
-  auto exposure); the first dispatch had jitter `[-0, -0]`, motion-vector scale `[1, 1]`, no reactive or
-  transparency mask. The first 11 minutes made 750 pipelines (translator 4, rule 8). Standing still 16:03:52 to
-  16:05:52 against run 30: **84.5 ms** (94.5), p95 **92.2** (101.1), 11.8 fps; the submit thread works 57 ms (86)
-  and waits for the card 9 ms (51); the title waits at present 5 ms (40); **the 21 MB buffer is gone from the
-  traffic** (all copies 91 to about 42 MB a frame), so it was the console upscaler's. The cost: the card's
-  memory 7.2 to 7.7 GB and **2,094 textures let go a minute** (0). **The picture is not acceptable** (the user):
-  Lucia soft, her hair full of pixel artefacts, artefacts appear around her when the camera turns. The window
-  stays frosted glass. Not into the profile.
-- **Next for A1** (the picture first, then three-and-three):
-  1. Log jitter and motion-vector scale for the first twenty dispatches, not only the first (`fidelityfx.rs`,
-     the "recorded the title's temporal dispatch" line): artefacts around a moving character are what a
-     temporal upscaler gives with jitter that does not move, the wrong sign, or vectors at the wrong scale.
-  2. Sharpening: the title asks for none; the PC upscaler without RCAS looks soft (the sley fork's `c8f0028`
-     adds a sharpening switch).
-  3. If FSR 3.1 stays poor on hair (no reactive mask from the title): A5, DLSS on this RTX card.
-  4. The card memory it takes: watch textures let go once the picture is right; with `VICTORY_TEXTURE_MAX=512`
-     already, the room may have to come from the render target reserve (1900 MB).
-- **Built for run 35** (`fidelityfx.rs` `record_dispatch`, after sley `b3c5098` and `c8f0028`): the line
-  "FidelityFX: an upscaling's values" for the first twenty dispatches and every 600th (jitter, vector scale,
-  sizes, sharpening, frame time, pre-exposure, reset, camera, flags, the resources' descriptions and states);
-  `VICTORY_FFX_SHARPNESS=<0..1>` turns RCAS on; `VICTORY_FFX_MV_SCALE=<k>` multiplies the vector scale (an
-  experiment for the artefacts).
-- **Run 35** (`2026-11-27_16-28-00`, pipelines made ahead by `victory warm --used`, `VICTORY_FFX_SHARPNESS=0.5`):
-  the jitter moves each frame (within ±0.5 pixel, a proper sequence), the vector scale is `[1, 1]` and stays so,
-  pre-exposure 1, camera near 10000 and far 0.15 (inverted depth), dispatch flags 0. foxhound found the title's
-  vectors in render pixels (its `docs/dlss.md`), so `[1, 1]` is right: **jitter and vectors are not the cause**.
-  Standing still 16:30:40 to 16:32:40: **89.2 ms**, p95 97.7; the submit thread works 56 ms and **waits 0 ms for
-  the card**. The user: sharper, the artefacts around Lucia stay; the opening cutscene loaded almost nothing and
-  was very slow.
-- **Run 36** (`2026-11-27_16-37-41`, also `VICTORY_SKIP_PIPELINES=731a39171b568298`, the heat-haze pass foxhound
-  found writing wrong motion inside characters and trustno1-coder leaves out by default): the user: Lucia better
-  but still poor, the cutscene's textures again missing or late. Standing still only 75 s (16:41:29 to 16:42:44):
-  81.1 ms, p95 91.6, **4,387 textures let go a minute**.
-- **Where A1 stands**: the PC upscaler takes the card off the critical path (the submit thread waits 0 to 9 ms
-  for it instead of 51) and gives 81 to 89 ms, but (1) FSR 3.1 without a reactive or transparency mask from the
-  title leaves artefacts on hair and around moving characters, which the console's own upscaler did not show;
-  (2) its own resources (about 450 MB, made by the DLL on our device, outside the layer's room accounting) push
-  the 8 GB card over: textures are let go and the cutscene loads late. Not into the profile. The ways on: DLSS
-  (A5), which on this card has no such mask problem and smaller resources at 1080p; or room for FSR made
-  elsewhere (the render target reserve of 1900 MB, `VICTORY_CARD_ROOM_FOR_TARGETS_MB`, counted against the
-  upscaler's memory).
+### A1: The host FidelityFX upscaler (closed)
+Built (`apps/victory/src/run.rs`, `VICTORY_FIDELITYFX_DIR` at any profile). Run 34: 84.5 ms, the 21 MB buffer gone,
+but the picture soft with artefacts (runs 35, 36). Superseded by DLSS (A5).
 
 ### A2: The 21 MB buffer's two whole copies a frame
-
-- **Measured** (buffer study, runs 7, 8, 28 to 30): 21,045,760 bytes copied whole twice a frame from title
-  memory to the host copy's CPU side (42 MB, 3.9 to 4.8 ms), sent up 21.05 MB and read back 20.97 MB a frame,
-  in every run since run 7. Bound as UAV s0+88 by sixteen compute programs in the cutscene (frame 2434 of run 31:
-  `6a6c7b7fde59134f` 120x68 groups with a 1920x1080 UAV, `f46117391dd81461`, `8cbd7f5b9ce7530c`,
-  `85dea520c893a3d9`, ...). The address differs per run: select it by length.
-- **Read**: `shadow.rs` `Shadow::update` (skips pieces still under a GPU write), `update_free` (asks the write
-  watch for changed pages unless the range is `NOT_WATCHED`; a failed ask keeps that state, then `copy` whole:
-  "copied whole (memory not watched)"); uploads booked in `host.rs` (around the "upload" traffic count),
-  read-backs per piece (`host/traffic.rs`). `shadow.rs` notes that an earlier "changed words only" try broke
-  indirect light and geometry.
-- **Approach** (after A1; skip if A1 removes the buffer):
-  1. A diagnostic for this length only: when and why the range became `NOT_WATCHED` (allocation kind; HLE's
-     `MEM_WRITE_WATCH` in `xmem.rs` is added to some reservations only), and what triggers each of the two
-     refreshes a frame.
-  2. `VICTORY_UPCOPY_CHECK` (`host/upcheck.rs`) once, for correctness only: does the CPU side ever hold
-     something newer than the card's?
-  3. The smallest fix for the cause found: restore write watching for that allocation; or skip the second
-     refresh when nothing changed; or, if only the card reads it, keep the card's copy and read back on the
-     first CPU read.
-- **Done when**: one or no whole copy a frame, three-and-three faster, the picture unchanged (rule 6).
+**Measured** (run 30): `0x1412200` bytes copied whole twice a frame (`shadow.rs` `Shadow::update` →
+`update_free`), 46 % of host-copy traffic, bound by sixteen compute programs of the title's upscaler. With DLSS the
+title's upscaler does not run; check in a DLSS run's traffic line whether the copies are gone before doing more.
 
 ### A3: Rank the card's passes by time
-
-- **Why**: "96% busy" says the queue is full, not what fills it. Without a ranking every card-side fix is a
-  guess.
-- **Read**: `VICTORY_TIMELINE` (`crates/victory-gpu/src/timeline.rs`: submissions, waits, overlap of queues),
-  `VICTORY_GPU_TIMING` (`host.rs`: timestamps per command list; it runs lists apart and changes overlap: for
-  attribution only).
-- **Approach**: one run with the timeline for two short windows standing still and one while loading; then the
-  GPU timing for the costliest lists; group by kind (the title's passes, our hash and compare passes, copies) and
-  rank by time a frame and count. Pick the costliest pass that can be avoided or made cheaper.
-- **Done when**: a ranked list in this plan, and the next card-side work package chosen from it.
+The card's "96 % busy" is time in its queue, not shader saturation. `VICTORY_GPU_TIMING` and the timeline rank the
+passes; pick the next target by measurement. With T23 the trace passes join (B10).
 
 ### A4: The submitting thread
+With DLSS it worked 51 to 54 ms a frame and waited about 0 ms (runs 38 to 42); run 45 (not a timing run) waited
+36 ms a frame for flights, for two small fills of upload memory (`+0xf0` at `0x992738280`, `+0xb0` at
+`0x97aeff540`) inside 3 KB ranges that shaders declare written. `VICTORY_FILL_TITLE=2` lets such a fill go on when
+no shader's write landed in its page in the last 600 frames (`host.rs` `fill_is_titles`; before THIN 88.8 against
+100.5 ms): T8. Then T9 to T12; the heap pass (deduped now) and the copies back (17 to 20 ms). foxhound's
+submit-thread patches (trustno1 tree, about 1 ms each): `a7b8667` taken by hand (`VICTORY_FRESH_OPEN`), `19720fe`
+in part (`KeptBatch`); `2ad55e6`, `abf1020`, `4cee21f` apply no more and would be ported by hand. VIctory-Fast's
+O(1) clean-shard skip in `watch.rs` (`79a92c7`) if a profile shows that query.
 
-Once the card has room (after A1 to A3), the submitting thread (81 to 86 ms of work) becomes the limit. **With
-DLSS (runs 38 to 41) it is**: it works 51 to 54 ms a frame and waits 0 to 7 ms for the card.
-
-- **First, where the 51 ms go**: a run with `-Profile <from>,<to>` (the busiest threads' stacks) and the frame
-  line's split of the submit thread's time; then port what matches from foxhound (in trustno1-coder's tree):
-  new host lists left open for the title's next reset (`a7b8667`, about 200 needless closes and resets a frame,
-  about 1 ms), a submission's batch kept and one walk for the spans (`19720fe`), the texture queue's marks and
-  batched tells (`2ad55e6`, `abf1020`). None applies as it is: hand ports.
-
-- **F6, the fill wait**: 40 to 80 ms a frame waiting for one 240-byte fill at `0x992738280` (every run), in
-  `BEHIND_PLACED`. `VICTORY_PLACED_ORDER=1` halved it but gained nothing while the card was full and showed more
-  glitches (run 20). Next: a line in `card_steps.rs` `cut_for` saying why it did not cut; then Kelvaroq's way
-  (table constants read on the card in queue order, its patches 0038 to 0040) rather than reordering.
-- **The heap pass**: 16 to 24 ms a frame (`host/aside.rs`); let it look only at slots marked since the last
-  pass.
-- **Patch 2's misses**: about 100 view records a frame no patched store reports
-  (`port_descriptors.rs` fallback); many are data written by `create_placed_srv`, not views: count them apart.
-- **The traffic counter's own cost** (D3): read-backs are booked one piece at a time under one lock.
-
-### A5: DLSS in place of FSR
-
-- **Where**: foxhound and trustno1-coder route the title's FidelityFX dispatch to DLSS Super Resolution (and
-  frame generation) through NVIDIA Streamline (foxhound `fc8b9ca`, `d11233a`, `4fcaebd`; trustno1's F1 menu).
-  Streamline's DLLs (about 70 MB) come from NVIDIA, not the repository.
-- **When**: after A1, if FSR 3.1's picture (banding) is not acceptable, or as a quality option. Large port
-  (foxhound's DLSS and frame generation switches), so not before A1 has shown the path works here.
-- **Built (2026-11-27, after runs 34 to 36)**, DLSS Super Resolution only, no frame generation:
-  `crates/victory-gpu/src/streamline.rs` (foxhound's, trimmed to the upscaling: load and sign check of
-  `sl.interposer.dll`, `slInit` with manual hooking and no downloads, `slSetD3DDevice` when our device is made
-  in `host.rs`, then per upscaling the optimal-settings query, `slDLSSSetOptions`, `slSetConstants` and
-  `slEvaluateFeature` recorded on the host list behind the title's, through `external::record`),
-  `streamline/abi.rs` and `streamline/plan.rs` (foxhound's, unchanged, with their tests), and
-  `crates/victory-hle/src/modules/fidelityfx_dlss.rs` (foxhound's `Interpose`): the title's imports of
-  `amd_fidelityfx_loader_xbox.dll` stay its own console library for everything (contexts, queries) except the
-  upscale dispatch, which DLSS takes. So the console FSR's shaders and its 21 MB buffer's traffic go, and **AMD's
-  PC upscaler and its 450 MB are not needed** (`run.rs` skips it when DLSS is on). Switches: `VICTORY_DLSS=1`,
-  `VICTORY_STREAMLINE_DIR`, `VICTORY_DLSS_PRESET`, `VICTORY_DLSS_JITTER`, `VICTORY_DLSS_MV`,
-  `VICTORY_DLSS_REACTIVE`; the launcher's `-Dlss` sets the first two (folder default `Documents\streamline`).
-- **What the user does**: NVIDIA's Streamline SDK v2.14.16 from NVIDIA's GitHub
-  (`streamline-sdk-v2.14.16.zip`, about 263 MB); from its `bin\x64` the session copies `sl.interposer.dll`,
-  `sl.common.dll`, `sl.dlss.dll` and `nvngx_dlss.dll` into `Documents\streamline` after checking NVIDIA's
-  signatures.
-- **Run** (one, picture and function): `-Dlss`; the log must say `Streamline: DLSS Super Resolution is supported`
-  and `DLSS: upscaling recorded in place of the title's FidelityFX`. Check Lucia's hair and the edges while the
-  camera turns (DLSS has no reactive-mask need), the cutscene's textures (no FSR memory), and the frame time.
-- **Run 37** (`2026-11-27_19-40-43`; the four DLLs from NVIDIA's `streamline-sdk-v2.14.16.zip`, all signed by
-  NVIDIA, in `Documents\streamline`): Streamline 2.14.16, NGX 310.9.16, DLSS supported on the RTX 3070 (driver
-  621.40); the title's FidelityFX imports go through ours, its context is made by its own library (1280x720 to
-  1920x1080, flags `0x29`), and **every upscaling was done by DLSS** (mode quality, the optimal render size
-  1280x720, vector scale 1/1280 and 1/720, no failure). The user: **the hair looks much better than with FSR**.
-  Left: blocky squares on the hair's rim light against the window (a staircase of tiles along the backlit edge,
-  also squares inside the hair), which look like a tiled lighting or hair pass, not DLSS (B7). Streamline warns
-  once: `presentCommon() was not observed`: without its present hook its bookkeeping and garbage collection do
-  not run (foxhound's present switch, the swap chain as Streamline's proxy; not ported). The first
-  7 minutes were `victory warm --used` (pipelines still to make). No stand-still was timed: the world median
-  116.6 ms over the cutscene.
-- **Run 38** (`2026-11-27_19-56-43`, `-Dlss`, standing still 19:59:33 to 20:01:33 against run 30): **88.5 ms**,
-  p95 93.4 (94.5, 101.1); the submit thread works 54 ms (86) and waits 0 ms for the card (51); the title waits
-  6 ms at present (40); **no textures let go** and VRAM 7.37 GB (7.23): DLSS takes about 150 MB where AMD's FSR
-  took 450. As fast as FSR (runs 35, 36) with a better picture.
-- **The present hook, built after run 38** (`streamline.rs` `present_hooked`, after foxhound's): with DLSS our
-  swap chain is Streamline's proxy (`slUpgradeInterface`), so that it sees each present;
-  `VICTORY_STREAMLINE_PRESENT=0` leaves it out. Run 39: "our swap chain is Streamline's proxy of it", and the
-  `presentCommon() was not observed` error is gone.
-- **Three runs a side, alternating (rule 5)**, standing still two minutes at the usual place:
-
-  | | baseline (the title's console upscaler) | DLSS |
-  |---|---|---|
-  | 1 | run 30: 94.5 ms, p95 101.1 | run 38: 88.5 ms, p95 93.4 |
-  | 2 | run 40: 94.3 ms, p95 102.9 | run 39: 86.6 ms, p95 98.3 (with the present hook) |
-  | 3 | run 42: 93.0 ms, p95 98.6 | run 41: 78.0 ms, p95 85.0 |
-  | median | **94.3 ms** | **86.6 ms** (-8%) |
-
-  The slowest DLSS run is faster than the fastest baseline. With DLSS the submit thread works 51 to 54 ms
-  (73 to 86 without) and waits 0 to 7 ms for the card (12 to 51); no textures let go. **Into the NVIDIA profile**
-  (`scripts\play-logged.ps1`: on when `Documents\streamline` holds the files; `-NoDlss` for a baseline).
-- **Done** (A5). Left: the blocky light on skin and hair (B7, not DLSS's).
-
-### B7: Blocky light on hair
-
-- **Seen (run 37, with DLSS)**: the backlit edge of Lucia's hair against the window is drawn as a staircase of
-  square tiles; squares also inside the hair (light or shadow). With FSR (run 34) the hair was full of pixel
-  artefacts too, so it is likely not the upscaler.
-- **Also on skin** (run 37, the diner): lighter squares on Lucia's cheek and neck, faint ones on the
-  waitress's face: a lighting pass per screen tile for skin and hair (subsurface scattering or shadow tiles,
-  a guess), not the hair strands alone. In the same shot the waitress's face was whole (runs 21 and 31 had it as
-  coloured blocks, B2): DLSS or chance, not known.
-- **Candidates**: a pass that lights skin and hair per screen tile with waves of 64 (B4: three programs do not translate,
-  six are refused), or the hair strands' own programs. The sley fork leaves out every program whose name holds
-  `HairStrand`, `CS_VisHair` or `CSGenerateHair` (its `f4164f8`) as broken on its NVIDIA card: blunt, and it may
-  change the hair itself.
-- **A lead (2026-11-27, from trustno1-coder's `eeb17cc`)**: the volumetric light's two tiled programs
-  (`CS_TransmissionVolumetrics_Tiled`, `_Tiled_LocalLights`) are wave64 programs that here took the approximate
-  form (each half-wave its own result: a tile-wide result becomes two half-tile ones). They now take the widened
-  form by default (`emit/mod.rs`, by their digests; `VICTORY_WAVE_WIDE=0` turns it off); `victory shaders` found
-  exactly 2 translations changed, `TRANSLATOR_VERSION` 5. Light through skin and hair (transmission) computed
-  per tile is a fair suspect for the squares; the next run shows it.
-- **Run 43** (`2026-11-27_21-13-58`, DLSS, the trustno1 merge): **the squares are gone** (the user). The volumetric
-  light runs now; while textures were still loading the picture was white with haze, after that normal. B7 is solved
-  by the widened form. Standing still 21:25:23 to 21:27:23 against run 41: 74.6 ms (78.0), p95 81.1 (85.0), at 4,040
-  draws (4,463); the card busier (the submit thread waits 19 ms for it, 4 before). The frame no worse.
-- **Next**: if the squares stay, target dumps (`VICTORY_DUMP_TARGETS=1`) on the window shot (world frames +15 to
-  +33, run 21) to find the target where the tiles first appear and the pass that writes it.
-
-User reference during the 22-17-44 run: in the playable room, a close side view shows the marked area from the temple across the hairline to just above the ear. The blue dotted boxes are annotations. Use this viewpoint for the next skin/hair comparison. Run 43 cleared the squares in its tested shot; the cause of the marked appearance here is open, including whether it is related to B7 or B8.
-
-### B8: The window's glass drawn over Lucia
-
-- **Seen (run 43)**: where Lucia stands in front of the window, the part of her hair and back inside the window's
-  rectangle is paler and hazier than beside it: a hard edge along the window's frame. The frosted glass (since run
-  30) is laid over what stands in front of it.
-- **Guess**: the glass pass (`c720c39d47924869`, B1 and run 27) is not depth tested against Lucia, or tests
-  against a depth without her. A lead: foxhound's pixel programs that keep the console's early depth test
-  (`41b4a05`, in trustno1-coder's tree, off by default there).
-- **Next**: target dumps of the window shot; the glass pass's depth state in its ops line.
-
-User clarification: when glass is behind the character, the part of the hair seen against the glass looks grainy. A distinct edge is visible where the background changes. For B8, compare adjacent parts of the same hairline on either side of the glass edge in the playable room. The screenshot establishes the symptom; the responsible render pass is still unknown.
-
-B8 close-up: directly above the ear, the grain forms adjacent patches with straight horizontal and vertical boundaries. A narrow, smoother vertical strip separates two patches. Use those internal edges as landmarks when comparing intermediate images; the close-up alone does not identify the pass.
-
-B8 investigation (2026-11-27): in the archived 10-27-53 run, frame 1620,
-operation 3019 drew four mesh groups with pixel shader c720c39d47924869.
-It had a 1280x720 colour target and a 1280x720 depth resource bound. The
-trace says `state []`, so it does not establish the depth comparison or
-whether the depth buffer contained Lucia. The 21-57-03 run finished normally
-(85.1 ms world median), but has no frame ops files. For a picture check,
-start the logged launcher with `-CaptureWorld -More @{VICTORY_DUMP_TARGETS='1'}`.
-World frame +30 is selected by capture.rs and falls within the +15..+33
-window shot observed in run 21. Inspect its presented image, depth target
-and glass draw together. The capture run is for diagnosis only.
-
-B8 capture 2026-11-27_22-17-44: settings confirmed. Frame 1350 (+6) shows Lucia facing the camera through wired glass. Glass draw 3678 binds depth 0x22c3d151b00. Its end-of-frame dump (target 270) shows a flat-looking pane with no visible character outline. The dump cannot tell what depth was present at draw 3678. Frame 1374 (+30) is washed out. The reported rear view with the hard edge across her hair is still needed. Capture that specific camera angle before changing depth handling.
-
-At 22:20:36 local time the user reached the playable room. Frame 2096 (+752, saved 22:20:35) shows Lucia in profile with her ponytail against the bright window and the movement prompt visible. This is a later camera setup than +6. Only the presented image was captured at 2096. For a targeted repeat use -CaptureWorld with VICTORY_CAPTURE_WORLD_ALSO=752 and VICTORY_DUMP_TARGETS=1, then verify the shot against frame 2096; timing can shift between runs.
-
-B8 follow-up: fixed frame offsets miss the user-selected angle. Added an opt-in diagnostic trigger in capture.rs. Launch play-logged.ps1 with -More @{VICTORY_CAPTURE_TRIGGER='1'; VICTORY_DUMP_TARGETS='1'}. Leave the game focused. When the user sees the marked hair/glass edge, the session creates an empty capture-next file in that active run's frames folder. At present the layer consumes the file and selects the next frame for the existing presented-image, ops and end-of-frame target dumps. Compare the glass and hair targets and the upscaled output at the marked edge. Live validation pending.
-
-B8 live trigger verified, run 2026-11-27_22-25-11, frame 3789 at 22:28:43 local. The presented image shows the playable room from behind Lucia and to her side. The end-of-frame dump of the 1280x720 colour target 0x2586b5cbb80 already shows stippling across the hair and ponytail. Glass draws 8977 and 8986 bind this target with depth 0x2593f6835b0. Its normalized final dump is mostly white. These snapshots do not isolate the draw that creates the grain, and this wider view does not establish an exact match to the straight edges in the user close-up. Next diagnostic: compare the colour target immediately before and after the glass draws in the same frame.
-
-Second live capture, same run, frame 4516 at 22:29:58 local: rear view directly facing the wired window. The head spans the left window edge. Bright stippling is visible along the right hair edge and upper ponytail in both the presented image and colour target 07. Glass ops 8376 and 8383 bind that colour target and depth 08. Use this camera angle for a before/after comparison; the end-of-frame outputs alone do not attribute the effect to either draw.
-
-Next B8 picture check: use frame 4516 as the baseline. Repeat with VICTORY_SKIP_PIPELINES=c720c39d47924869 and the same capture trigger and target dumps. Match the head across the left window edge. Compare whether the grain boundary moves or disappears with the glass layer; changed background contrast can also affect hair visibility. Diagnostic only, pending.
-
-B8 glass-off comparison (2026-11-27_22-31-23, frame 3220): settings match the requested skip; ops 6084 and 6085 explicitly drop pixel shader c720c39d47924869. Relative to frame 4516 the yard is clear and the bright granular rim on the hair is no longer apparent. The camera is farther back, with much brighter room exposure; this supports a contribution from the glass pass or the contrast it creates. It does not identify a depth-test fault or resolve the rectangular patches in the close-up. Keep the skip diagnostic only.
-
-B8 pipeline-state investigation: the local known-pipelines.bin contains two entries with the exact mesh/pixel pair from frame 4516. One enables depth with EQUAL, the other disables depth. Both disable depth writes and stencil and enable blending on target 0. Pipeline presence alone does not identify the variant used by ops 8376/8383. The existing mesh path returned an empty diagnostics string, explaining state [] in all archived glass ops. Mesh and conventional draws now use the same draw-state formatter (pipeline/host.rs); the graphics pipeline settings themselves are unchanged. Diagnostic build succeeded. Next: glass enabled, live-trigger capture from the window angle. Read the state for each matching glass draw before deciding on a renderer change.
-
-B8 live state confirmed (2026-11-27_22-39-31, frame 11728). Rear view with the left pane edge behind the head. Both glass draws, ops 9154 and 9161, use depth enabled, EQUAL (3), write mask zero, stencil disabled and blending enabled. Both bind the same 1280x720 colour and depth targets. This rules out the depth-disabled variant for these two draws. The trace does not reveal the depth at hair pixels at draw time. Next isolate the depth/coverage at the marked hair edge immediately before the glass draws and the colour change across them.
-
-B8 follow-up on frame 11728: draw 9012 (fullscreen triangle, pixel 4dd4a3d69c1bd8ca, ALWAYS with depth writes) reads R32_FLOAT target 275 and writes depth 276 used by the two glass draws. Both final dumps contain the window with Lucia cut out and a stippled hair outline. In the half-size PNG crop x=207..240, y=74..167, thresholding red at 128 with opposite polarity yields identical masks on all 3196 pixels (1562 on the pane side). This is agreement of normalized end-of-frame masks, not raw depth equality or a per-draw snapshot. The source already contains the jagged coverage; a simple failure to copy the silhouette is unlikely here. This crop covers the outer hairline; the rectangular patches inside the temple still need a close-up capture. Use the existing live trigger with glass enabled at the annotated side-on angle.
-
-B8 side view, run 2026-11-27_22-50-13 frame 4315. Glass enabled; op 8829 uses EQUAL on depth prepared by op 8076. At the captured distance the temple and ear project against the wall/frame, while the rear hair and ponytail overlap the pane. The colour dump has fine stippling, but the rectangular temple patches from the close-up cannot be identified here. For a matching view place the pane edge across the temple just above the ear, then move close enough to distinguish the patches; the existing process can capture again.
-
-B8 frame 4800 in the same run: the left pane edge now crosses the hair above and behind the ear. The presented image shows a straight transition there between the darker stranded hair and a lighter, more uniform patch. Fine stippling is visible in colour target 18. The ops file contains no occurrence of c720c39d47924869; this capture cannot attribute the boundary to a draw using that shader. Use frame 4800 as the visual reference alongside the user close-up.
-
-B8 offline comparison: in frame 4800 the straight boundary through the head aligns with the left pane edge in depth target 36. The pane-shaped region interrupts both head and torso. Dispatch 2361 (53bf43a0abccda0e) reads 36 at 1280x720 and writes target 122 at 1920x1080, which shows the same silhouette cut. In glass-skip frame 3220 the corresponding input to that same dispatch (target 94) also cuts across the silhouette. Skipping c720c39d47924869 therefore does not remove the depth boundary in these final dumps. This is a separate resource path from the EQUAL-test buffer inspected in frame 11728. DLSS reports an f19 input, but its address at evaluation is not established by the format. Next identify the depth resource actually tagged for DLSS on capture and whether the pane cut exists at evaluation time, before considering a depth substitution.
-
-Diagnostics now log the title resource addresses of colour, depth, motion and output for a recorded DLSS evaluation in the selected frame ops. Diagnostic build and asset policy passed. To match addresses to frame-local targets, use the trigger and target dumps with DLSS enabled. This records identities; target PNGs still show end-of-frame contents.
+### A5: DLSS in place of the title's upscaler (done)
+In the profile since run 42 (86.6 against 94.3 ms). The preset: the launcher's `-DlssPreset` (B14).
 
 ### B1: The phone's screen
-
-- **Measured**: run 31 frame 2434: target `0x2ae9578bc10`, **736x1280 format 29**, holds the app ("ryde me /
-  DRIVER ACCOUNT SUSPENDED") exactly as in a PS5 video. Two draws write it (pixel `3bfe730f7e24ee1a`) from
-  three R8 planes with the constants 1.402 and -0.714: a YUV video (Bink) made colour. **No operation of the
-  frame reads it** by handle, and no copy or alias copy of the frame names it (7 copies, 70 alias copies). Runs
-  32 and 33 (`VICTORY_TARGET_WATCH=736x1280`): the target is made (at `0x66f800000`, `0x53fc00000`; 3,932,160
-  bytes, flags `0xc00001`) and **no placed view and no title texture starts in its memory**. The user saw the app
-  on the screen for a few frames, then black.
-- **Built**: the watch now reports anything that **overlaps** the target (a larger texture that starts before
-  it and holds it would have been missed).
-- **Next (run 35)**: `VICTORY_TARGET_WATCH=736x1280`, watch to the phone. If a texture or view overlaps: it is
-  filled from title memory, which nothing writes; give it the target's texels (as `alias_of` does for views at
-  the same address, but by offset). If nothing overlaps: the screen gets the picture another way (a copy in
-  another frame, a texture picked by index that our ops record shows as `buffer None`): dump the frame after the
-  close-up too and follow `buffer None` reads of the phone's draw.
+**Seen**: black in runs 11, 12 and 31 to 33; blue-grey in run 10 (the surface drawn, nothing on it). **Measured**:
+the phone's app is drawn into a 736x1280 target nothing reads (runs 31 to 33, `VICTORY_TARGET_WATCH`). Every run
+warns "placed unordered texture view not mirrored (null: writes through it are lost)" for textures of 4x4 to
+1024x1024: what a shader writes into a texture the title placed itself goes nowhere (`descriptor/host.rs`, the
+shortcut there). Run 12: the unordered views on block-compressed textures (method `0x238`, over 4,096 times) have
+address 0 in words 10 and 11 and the shape of a shader-resource view.
+Steps: (1) at the phone shot, `scripts\ask.ps1 capture` with `VICTORY_DUMP_TARGETS=1`: the ops file names the draw
+of the phone's surface and the view it samples; (2) is that view one of the placed textures shaders write and that
+are not mirrored, or the 736x1280 target under another view of the same memory? (3) code, depending: mirror shader
+writes into placed textures (a host texture for the placed memory, which the sampling views then show), or show
+the target's host copy through the view the surface samples. Done: the phone shows its app. Risk: a mirror late by
+a submission shows the previous frame's screen.
 
 ### B2: Faces of coloured blocks
+**Seen** in the cutscene (run 31, frame 2450). Candidates: `VICTORY_TEXTURE_NO_WAIT=1` (a texture read while its
+pages move: T16), or a slot that shows another texture until the new one is up (`VICTORY_KEEP_SHOWN`; 1, the
+default, shows one "of the same kind in another place or size": T15). Then a capture of the frame with the target
+dumps: which texture the face samples, from which slot. Done: faces whole in the cutscene.
 
-- **Seen**: the waitress's face as coloured blocks (run 31 frame 2450; runs 21 and earlier "a face of coloured
-  blocks").
-- **The sley fork measured**: `VICTORY_TEXTURE_NO_WAIT=0` → "no more pixelated, noisy skin on characters". The
-  switch is in our launcher's base set as `1` (`scripts\play-logged.ps1`): a texture refresh that finds the
-  runtime remapping reads through the kernel without waiting and may leave a texture stale for a frame
-  (`texture.rs` `no_wait`).
-- **Run**: `-More @{VICTORY_TEXTURE_NO_WAIT='0'}`, picture only (with B1 in run 35). If the faces are whole: a
-  timing check (the wait it adds while loading), then the default.
+### B3: The window's reflection layer; B6: light in shade
+Both are the missing rays: B10 (the title's own) and B11 (a stand-in for the reflections until then).
 
-### B3: The window's reflection layer
+### B4: Three compute programs of the title's upscaler that do not translate
+**Measured** (runs 43 to 45, and offline on 2026-11-28): `17af85f170e66f30`, `477b52e73ddeb6f2` and
+`8b437ab61d8008fe` fail at GFX10 code `0x218` with "a lane mask exchanged where not every lane runs is not
+supported". Offline (`VICTORY_HOST_WAVE=32 victory translate <file>`) they are the only compute programs of the
+title that fail, all three in `amd_fidelityfx_upscaler_xbox.dll` (at `0x7e680`, `0x8e6e0`, `0x95020`): the title's
+own FidelityFX upscaler. The reason line (`emit/mod.rs` `say_lane_refusal`) names the instruction:
+`s_cbranch_scc0`, a branch on a lane mask's condition, in a group of 64 written for 64-lane waves. Here a console
+wave is two host waves of 32, and a half whose lanes all skip the block never reaches the exchange the other half
+waits at. Tried and taken out again (no program more translated): kelvaroq's `0033` (a mask proven empty read as 0)
+and the second lane-mask case of its `0047` (a copy of a mask the entry block wrote). What would do it is
+kelvaroq's `0052-wave64` (two console lanes in each host lane, so that a 64-lane wave is one host wave and needs no
+exchange; some 930 lines in `crates/victory-shader`, `paired.rs`). Worth it only for the console's own upscaling
+(B14, T19); with DLSS these passes do not run.
 
-- **Seen**: since run 30 the window is frosted glass, but in the cutscene it shows too much of the room around
-  Lucia; on a PS5 mostly Lucia. **Guess**: the glass also adds a reflection the title traces with rays; the
-  structure builder is off, so that layer is missing.
-- **Where**: foxhound's reflection stand-in, commit `2db59d4` and the five after it (`f89b79d`, `d226814`,
-  `bda6e59`, `9b91d27`, `9f6fb77`): after each `CS_RayMiss` (`06bb6e728c7c99bf`, also in our runs) a pass writes
-  an estimate of the reflected light into the rays' image; the alpha layer (glass) only with
-  a switch of its own for the alpha layer. Conflicts in `ambient.rs` and `draw.rs`: a hand port.
-- **Done when**: the cutscene window close to the video, no dark patches on water.
-
-### B4: Wave64 programs, and the mouth
-
-- **Run 43 (the volumetric light widened, B7)**: `5dc3b25986622949` and `6f225b641c5b0708` get their pipelines; they
-  are the volumetric light's two tiled programs, refused by the driver in the approximate form. **Four are left**:
-  `02384a60fda6f2d0`, `369cbe906ea72764`, `6b82bc7d22016cb5`, `926c46bab3b86bd6`.
-- **Translator 6 (after run 43)**: three of the four get a pipeline on this card (`victory translate --pipelines`;
-  not yet run in the game). `926c46ba` (`CS_TransmissionVolumetricsSubmerged`, the underwater light) and `369cbe90`
-  (the particles' `CS_Visibility`) are groups of 64 and widened like the tiled two (digest list). `02384a60`
-  (`CS_DefragHeap_ComputeRelocations`, groups of 128, two console waves) takes readmet3xt-lab's `4f49709` and `89cfae2`
-  from trustno1-coder: the two host waves of each console wave meet on their own through an LDS counter, and only
-  where LDS order counts (8 branches wave-wide; 11.9 ms of card time a frame before `89cfae2` on their RTX, to
-  watch). **Left**: `6b82bc7d` (`vfx_triangleClip:CS_CollectTriangles_Meshlets`, groups of 1024): its own LDS is the
-  host's whole 32 KiB, no room for the meetings' counters; it would need them in a buffer instead.
-- **Measured (every run)**: six compute pipelines refused (`E_INVALIDARG`): `02384a60fda6f2d0`
-  (`CS_DefragHeap_ComputeRelocations`), `369cbe906ea72764`, `5dc3b25986622949`, `6b82bc7d22016cb5`,
-  `6f225b641c5b0708`, `926c46bab3b86bd6`; three do not translate ("a lane mask exchanged where not every lane
-  runs"): `17af85f170e66f30`, `477b52e73ddeb6f2`, `8b437ab61d8008fe`. Kelvaroq: the refused ones need waves of
-  64 on this card.
-- **Candidates**: trustno1-coder `854f57f` (console lanes in groups of several host waves take their threads
-  from a group counter; port of Vice-Tay `c125c0c`, fxceless #1243; conflicts in `lower.rs`) with its test
-  `2dc3df1`; DoubleGhosty/cool_fox `3c1f8bd` (six one-wave computes lowered to wave 32), `c36f9f4`/`ca7e21a`
-  (the face relocation compute), `72944b1` (the defrag program), `0da18ad` (wave32 cascade); Kelvaroq `0052`
-  (paired waves). The sley README: two of the refused are the water's tiled volumetrics (`5dc3b259`,
-  `6f225b64`), which draw flickering squares in their approximate form; it skips them.
-- **Approach**: `victory translate C:\Games\CTA6-CL\shaders.rpf --pipelines --list` with
-  `VICTORY_D3D12_DEBUG=1` for the refusal's reason; then one port at a time with a test; rule 8.
-- **M1, the mouth**: facial animation is likely a compute pass; check after each port whether the mouth moves
-  (the face relocation compute is a strong candidate).
+The mouth that does not move (the user's notes on run 11) is therefore not these: candidates are B9 and B17; a
+capture of the talking face and its ops say which draws make the face.
 
 ### B5: Sharp loading screens
+Blurry since `VICTORY_TEXTURE_MAX=512` (run 8 against run 11, the "PHIL'S" screen). Part of B12, step 2.
 
-- **Cause**: `VICTORY_TEXTURE_MAX=512` caps every placed 2D texture, the loading art too (`resource.rs`
-  `over_cap`). **Approach**: no cap for textures with one level (count them first), or no cap while frames draw
-  fewer than 500 draws. **Done when**: sharp loading screens, timing and card memory unchanged.
+### B7: Blocky light on hair (solved)
+Gone with the volumetric light's two programs widened (run 43).
 
-### B6: Light in shade
+### B8: The window's glass drawn over Lucia
+**Seen**: grainy hair against glass; a straight boundary through the head along the pane's edge; in the user's
+close-up, patches with straight horizontal and vertical edges above the ear.
+**Measured** (captures of 2026-11-27, `VICTORY_CAPTURE_TRIGGER=1` with `VICTORY_DUMP_TARGETS=1`):
+- Run `22-25-11`, frame 4516: a rear view facing the wired window; bright stippling along the right hair edge in
+  the presented image and in colour target 07; glass ops 8376 and 8383 bind that target and depth 08.
+- Run `22-31-23`, frame 3220, with `VICTORY_SKIP_PIPELINES=c720c39d47924869` (the glass off): the bright granular
+  rim no longer apparent, but the camera further back and the room much brighter.
+- Run `22-39-31`, frame 11728: both glass draws (ops 9154, 9161) test depth EQUAL, write mask 0, stencil off,
+  blending on. Draw 9012 (a fullscreen triangle, pixel shader `4dd4a3d69c1bd8ca`, ALWAYS, depth writes) reads an
+  R32_FLOAT target and writes the depth the glass draws test; its source already has the jagged coverage.
+- Run `22-50-13`, frame 4800: the straight boundary through the head lies on the left pane edge in depth target 36;
+  dispatch 2361 (`53bf43a0abccda0e`) reads it at 1280x720 and writes target 122 at 1920x1080 with the same cut, and
+  in the glass-off frame 3220 the same dispatch's input also cuts across the silhouette: not the glass shader's own
+  doing.
+Diagnostics built and committed (`2283c5a`): the capture trigger, mesh draws' state, DLSS's input addresses in the
+frame ops. Next: which depth resource DLSS gets, and whether the pane's cut is in it at evaluation; then B11 (the
+bright rim may be the sky's light in the reflections).
 
-- The title lights shaded areas with rays; a constant stand-in takes their place (`VICTORY_AMBIENT=0.8`). The
-  sley fork prefers `constant:1.2` ("shaded sides less black"), and a switch that reads the setting from a file to tune it while
-  running (its `376bdfa`, not ported). Picture only; the user's taste.
+### B9: The pipelines of device method `0x1c8`
+**Measured**: at least 16,384 calls by run 45, each refused (`device.rs` `unknown_pipeline`): the title "goes
+without this pipeline". **Read** (kelvaroq `0047`): method `0x218` looks up a precompiled compute pipeline (a cache
+entry: our root signature, then four pairs of address and length, the first of 28 bytes); on a miss the title
+makes the pipeline from its shader at `0x1f0`. The samples logged here have that shape (run 45: our root
+signature, then `(…141d0, 0x1c)`, `(…141ec, 0x14)`, `(0x948a20000, 0x180)`, `(…14200, 0x118)`, two addresses, a
+64-bit hash). **Guess**: `0x1c8` is the graphics counterpart, and harmless if the title then makes the pipeline
+through the ordinary graphics path. Steps: (1) a diagnostic: for each `0x1c8` refusal, whether the same thread
+creates a graphics pipeline right after (both counted on the frame line); every refusal followed by a creation
+closes B9; (2) if not: the first descriptions with the bytes of every pair, matched against the native programs of
+shaders the cache knows, to find the stages; then the host pipeline from them (`Shader::programs`). Done: proven a
+lookup, or those pipelines made.
+
+### B10: The title's ray-traced light on this card
+Goal: the console's indirect light, reflections and shadows (`VICTORY_BVH_BUILDER=1`, the launcher's
+`-RayTracing`), without the stand-in. **Read** (`docs/fork-ray-tracing.md`): on the RX 7900 XTX with the builder
+rooms get their indirect light (runs light-10, light-11, n19). **Measured** here: 250 builder stages dropped a frame
+(the builder off). Steps:
+1. Done (offline, 2026-11-28): the 52 builder programs translate and make pipelines on the RTX 3070
+   (`VICTORY_HOST_WAVE=32 victory translate --pipelines XboxBvhBuilder.dll`), and every compute program of
+   `shaders.rpf` translates at 32 lanes, the trace programs among them. Before the run: `victory warm --used`
+   (play-logged runs it) says which pipelines the runs used this card does not make.
+2. T23 (run 47): shots (3), (4), (6); the dropped builder stages go to 0; the card's time.
+3. The known gaps (fork-ray-tracing.md): dynamic structures over one another (8 of 65 good in run light-10), the
+   compacted size read before our submission landed. Read what fxceless changed (ray tracing on by default there
+   since 2026-11-27) and kelvaroq's public `0056-raytracing.patch` (its DXR build is not public).
+4. The cost: +40 ms a frame on the RX 7900 XTX (the dorm). Measure here; A3's ranking of the trace passes
+   (`RaytraceVBuffer` 7.9 ms, screen probes 6.4, irradiance cache 3.5, primary probes 2.3, shadows 1.6 on AMD).
+Risk: the title died within a second of the first builder submission once (pointers that were bounding-box bit
+patterns): that is why the builder runs whole or not at all; captures made with the builder hung the card in a
+replay (do not replay them).
+
+### B11: Reflections without rays, until B10
+Port trustno1's stand-in by hand (`2db59d4`, `f89b79d`, `9b91d27`, `9f6fb77`: some 330 lines in `ambient.rs` and
+`draw.rs`; they no longer apply here, and our merge of `0cef07e` left them out). Right after each `CS_RayMiss` of
+opaque surfaces a pass of ours reflects the view direction about the normal made from the depth `CS_RayMiss` reads
+and writes a share of the diffuse stand-in's estimate along it, mixed with some of the title's sky and never
+brighter than the estimate; sky pixels keep the title's value, and `CS_ResolveScreenSpace` writes its own hits over
+it (screen-space reflections stay). Water and the alpha layer stay as the title has them (on water that depth is
+the bottom: dark patches following a boat in trustno1's play session). Under 0.15 ms a frame there. Behind its own
+switch, off by default; T24. Done: no blue-white eyes or blue patches on floors; shots (1) and (2) looked at again.
+
+### B12: Textures as sharp as on the console
+Every streamed placed 2D texture with levels is cut to 512 on a side (`resource.rs` `over_cap`), so that the 8 GB
+card stays in its budget (run 8 without a cap: 7,917 MB in use against about 7,250, 2,387 textures let go a
+minute; run 10 at 80 %: black rooms). Steps:
+1. No code: T17 (1024) and T18 (the layer's own rule) after T1: if the card holds without letting textures go, the
+   larger cap goes into the profile.
+2. Code (B5): what is shown whole on screen keeps its size: loading screens and other 2D pictures made whole at once
+   rather than streamed, or large ones with few levels; a switch.
+3. Code: by need rather than by size: when the card runs short, a texture loses levels instead of its whole copy
+   (kelvaroq `0054`'s level budget), so that what is near keeps its top level.
+Risk: textures let go, rooms black: shots (3) and (4) in every such run.
+
+### B13: Textures late, stale or zeros
+**Measured** (run 45): 200 times "a texture picked by index changed after its upload with nothing to tell of it:
+uploaded again" (a frame or more of the old picture), 13 kinds of "placed texture view with no texture at its
+address (null: reads give zeros)", 36 times "a view record in the title's heap that no store told of (found by the
+fallback; made now)" (renderer port 2 misses a few writers: the slot is made late). Steps: (1) T15 in the cutscene
+and after loading; (2) C4; (3) for the zero reads: log whether title memory at that address is mapped later (a view
+made before its texture's pages); (4) port 2's writers: the warning names the store (`writer=title+<rva>`), which
+can join the patched places in `port_descriptors.rs`. Done: no black or old textures for a moment in the shots.
+
+### B14: Upscaler and resolution as on the console
+The console upscales with its FidelityFX: Series S draws 1280x720 and shows 1080p, Series X draws more. DLSS here
+(A5) is faster and cleaner on hair, so less like the console. T19, T20, T21. The user decides between "as on the
+Xbox" and "as good as it gets"; the launcher offers both (`-Upscaler`, `-DlssPreset`, `-Console`).
+
+### B15: Exposure after walking indoors; far objects that flicker
+Reported in the 7900 XTX fork's list, not looked at here. Steps: one run, walk from the courtyard into the room and
+note the time; `scripts\ask.ps1 capture` before and after; if the title's exposure is read back by the CPU (a
+small target among the ops file's read-backs), a late read-back gives frames of the wrong exposure. Far objects: two
+captures in a row where it flickers; candidates are the depth twin's 16-bit steps (`VICTORY_DEPTH_TWINS`) and a
+level of detail chosen from a constant read late.
+
+### B16: Brightness and colour of the output
+The swap chain here is SDR (no colour space in `dxgi.rs`); whether the title outputs HDR on the console is not
+known. Step: log what the title asks of its swap chain and display at the start (format, colour space). Only if it
+asks for HDR, and the user has an HDR display, is there anything to do. Low.
+
+### B17: The effect `vfx_triangleClip:CS_CollectTriangles_Meshlets`
+**Measured**: the driver refuses its pipeline (`6b82bc7d22016cb5`, `E_INVALIDARG`, runs 44 and 45: the only
+refusal); it translates (`shaders.rpf` at `0xf66f17b`). What it clips is not known (its sibling
+`CS_CollectTriangles` is made). **Guess**: its own shared memory is the host's whole 32 KiB, and the translator adds
+words for a console wave split in two host waves (`emit/lower.rs`: two exchange dwords per console wave and a wave
+counter past the program's own, more with pair meetings), over D3D12's 32 KiB for a compute group. Steps: (1)
+offline, the program's shared-memory size and the words added (a line in `translate --list`); (2) code: the counter
+in the program's first word until its first instruction (kelvaroq `0052` does so), the exchange words in shared
+memory the program does not reach or in a small buffer of ours; one translator bump (E2). Done: no refusal in a
+run, and the effect looked at.
 
 ### C1: RAM, the window grid
-
-- **Measured** (run 30): windows 3,248 MiB over 3,092 MiB of title memory; 540 windows (2,160 MiB) were asked at
-  least once without a known length, and the code gives those the 4 MiB cell regardless
-  (`shadow.rs` around the window grid); 2,164 MiB ever copied.
-- **Run**: `VICTORY_WINDOW_KB=1024` against the 4096 default, then 1024 with `VICTORY_WINDOW_TAILS=1`; measure
-  private bytes, working set, window count, unique cover, bytes copied again and p95. Not one change with
-  another.
+**Measured** (run 45): 3,244 MB of windows over 3,088 MB of title memory; only 1,863 MB lie between the lowest and
+highest address asked for; 2,244 MB are of asks without a length, which keep the 4 MiB grid unless tails are on
+(`shadow.rs` `window`, `grid`). Every window was shown by a descriptor slot, so a budget for loose windows
+(`VICTORY_WINDOW_BUDGET_MB`) would let none go. T5. Expect -0.5 to -1.4 GB.
 
 ### C2: VRAM, textures whose title memory is gone
+About 219 MB of host copies of placed textures whose memory is unmapped (run 30's census; 28 to 253 MB later), none
+of them shown by a slot (run 45). Free them after their last fence, excluding live aliases and pending GPU writes;
+with the headroom (T1) the card's own rules may let them go first.
 
-- **Measured** (run 30): the census estimates 219 MiB of host copies of placed textures whose title memory is
-  unmapped and no slot shows (one in sixteen sampled, `resource.rs`). **Approach**: free them after their last
-  fence, excluding live aliases and pending GPU writes; measure DXGI use and re-creations when returning to the
-  place.
-
-### C3: Dynamic slots in long sessions
-
-- The sley fork: "after 10-20 minutes some draws are dropped (no free dynamic descriptor slots)" on a heap capped
-  at 1,000,000. Ours: 0 refused in runs 20 and 27 (short). The fix for split submissions (`c9f654e`) is ported;
-  check a 20-minute run's "dynamic slots: ... refused" lines before doing more (`VICTORY_DYNAMIC_SLOTS` on a
-  capped heap is trustno1's `a9632bc`, not ported).
+### C3: Dynamic slots in long sessions (closed)
+Run 33 (3 h 12 min): every `dynamic slots` line said 0 refused.
 
 ### C4: Textures late after loading
+3.3 s for those that wait for the game's streaming (run 18). `VICTORY_TEXTURE_STORE` (the launcher's
+`-TextureStore`, 512 MB kept) shows a texture seen in an earlier run whole at once; two runs (the first fills it).
 
-- **Measured** (run 18, the true numbers): textures that wait for the game's streaming show after 3.3 s with
-  `VICTORY_TEXTURE_LOOK_MS=500` (memory away 0.6 s, our upload 14 ms). What is left is the game's streaming:
-  whether reads wait on the layer's DirectStorage workers (`crates/victory-hle/src/modules/dstorage.rs`, zlib and
-  BCPack) or on the disk. Measure requests per codec, queue p95, and when the title needs the data, before
-  changing anything.
-- **Loading before the cutscene (the user, 2026-11-27: "load everything first, a longer loading time is fine")**:
-  - **Holding the title at its first world frame does not work** (read): our texture uploads run inside the
-    frames (`draw.rs` `heap_textures` per submission), so a hold in present stops them too; and run 22 showed the
-    cutscene runs on its own clock while the title stalls (its shots came at earlier frame numbers), so a hold
-    would skip the cutscene's start rather than delay it. Not built.
-  - **Pipelines**: the launcher now runs `victory warm --used` before every start (`-NoWarm` skips it): what
-    earlier runs used is made before the title starts (run 34 spent 11 minutes making 750 while running).
-  - **Textures**: `VICTORY_TEXTURE_STORE` (`texstore.rs`, upstream, never run here) keeps the larger levels of
-    textures uploaded whole, on disk, keyed by their smaller levels' bytes; when a texture is first viewed again,
-    in this run or a later one, its host copy is made whole at once instead of waiting for the title's streaming.
-    Its memory was a fixed 4 GiB; now `VICTORY_TEXTURE_STORE_KEPT_MB` (the launcher's `-TextureStore` sets
-    512 MB and the folder `%LOCALAPPDATA%\victory\texstore`). The first run fills it; the second shows the gain.
-    Files are never trimmed: watch the folder's size. Only textures under the `VICTORY_TEXTURE_MAX` cap use it.
-  - **Room on the card** while the cutscene loads: with DLSS in place of AMD's FSR the 450 MB is not taken
-    (runs 35 and 36 let thousands of textures go a minute with it).
+### C5: Leaks in long sessions (closed)
+The shapes of placed views (`descriptor.rs` `Views`) kept the words nothing reads (the filler of the resource
+description, the view's padding and unused union words, the console's words 12 to 15): 2.95 million after three
+hours, ~920 MB, 250 a second. `without_filler` clears them (`VICTORY_PLACED_FILLER=1` undoes it). Confirmed in run
+45. Then `memory by site` found each list's `Indirects` and `states` keeping their busiest room (+8 MB in five
+minutes): given back now.
 
-### D1 to D3, K6, K2: Tools and defaults
+### C6: RAM to 16 GB, room on the card for other programs
+Where the memory is: section 1. What was weighed:
+- **Command allocators**: a host list keeps what it recorded until the title resets its list (the title may submit
+  a closed list again), so a list's allocator stays taken. What can go are the lists nobody uses: the idle pool and
+  our lists waiting for a recording (10 s, T1); a recording's list of ours as soon as its submission took it (T2);
+  a recording given the idle list whose allocator has its room (T2).
+- **The write-combined memory is the driver's** (run 45, read against the memory line): 9,419 MB committed
+  (2,874 MB in memory), 67 blocks of 64 MB and 110 of 32 MB; ours are 102 staging buffers (32 MB) and 590 upload
+  buffers made in the whole run (1,768 MB). What fits that size is the command allocators' room (2,046 host lists,
+  1,604 preludes): taken last-in first-out, each idle list in turn recorded one of the title's big lists and kept
+  that room. A guess until T2.
+- **The five private blocks of 1 GiB** (3,954 MB, in memory): not ours. Candidates: the runtime's breadcrumbs
+  (`VICTORY_D3D12_DRED=light`: T3) or the driver's arenas.
+- **Room on the card**: `resource.rs` `room()` makes texture copies up to 90 % of the budget; `host.rs`
+  `vram_keep` lets idle ones go from 85 % (5 s idle, down to 80 %) and 93 % (3 s, down to 84 %).
+  `VICTORY_VRAM_HEADROOM_MB` takes the headroom off the budget once, for every rule. At 512 the 6,644 MB of run 45 is
+  past the 93 % mark, so about 1 GB of idle textures goes: fewer at once, mostly on 8 GB cards.
+- **Empty texture blocks**: 64 of 64 MB were kept below 85 % (4 GiB, half the card); now one per 2 GiB of budget
+  (fxceless pull request 1500's test `idle_pool_does_not_keep_four_gib_on_an_eight_gib_gpu`).
+- **The shared pool holds three times its buffers** (run 45): 23 blocks, 1,472 MB, for 611 MB of pieces. A shared
+  buffer of a few KB takes a 64 KiB piece (a buffer's placement), 3.85 million were cut in 16 minutes (4,000 a
+  second), and each piece rests 2.5 s before it is cut again: some 640 MB resting (T4). Packing small buffers into
+  one placement would win most of the 611 MB too, but every caller of `Host::shared_buffer` (90) takes the buffer
+  whole at offset 0: not done.
+- **Our own heap** (run 45, `memory by site`): `Indirects::note` 250 MB (before its room was given back; nothing
+  with `VICTORY_D3D12_DRED=faults`), pipeline shader bytes 113 MB, shader decoding 36 MB, the heap pass 30 MB in one
+  buffer. The shader containers (189 MB) and translations (184 MB) stay for the run; letting containers go after
+  translation would break the pipeline book's notes for later pipelines: not done.
+- **Kept on purpose**: spare scratch chunks up to 1 GiB, staging and windows for five minutes with 12 GiB free
+  (`VICTORY_KEEP_FREED`): two device losses on 2026-11-25 were reads in memory given back seconds before.
+- **Not used**: `VICTORY_WINDOWS_BAR_MB` (in this tree since the trustno1 merge, off): windows in the card's
+  memory, filled by the CPU through the bus, with no copy in RAM; they go there only while a fifth of the card's
+  budget is free, which this card never has in the world, and they would take room the headroom keeps.
+  **Not ported**: kelvaroq's new memory layer (not public), its `0063-uma` (2,000 lines on another tree, off
+  there), `0039` ReBAR copies.
+- **Next code**: a texture's lower levels instead of none when the card runs short (kelvaroq `0054`, fxceless
+  `2eade68`); preludes from a pool, once a run says how many are in flight.
 
-- **D1 the protocol** (rule 5): a fixed baseline (warm cache, the profile, the same place), three runs a side.
-- **D2 `compare-runs.ps1`**: memory medians filtered by the world phase, not only the time window; a p95 of
-  single presents rather than interval means.
-- **D3 the traffic counter**: book read-backs per worker and merge once per report, or switch it off for a
-  control run, to know its own cost.
-- **K6**: the profile's settings as defaults for cards up to 8 GB, so no switches are needed.
-- **K2**: `victory replay` resets the driver on this card; parked (A3 replaces its use for timing).
+### D1: The measuring protocol
+Rules 5 and 6; A/B runs (section 2.3).
+
+### D2: Tools that read runs
+`scripts\compare-runs.ps1` (two runs side by side, world frames only), `scripts\ab-summary.ps1` (A/B runs; tested
+on a made-up log only), `scripts\watch-run.ps1 -LiveSeconds 30` and `-Replay <run>` (tested on run 45),
+`scripts\ask.ps1`. Open: `compare-runs.ps1` to read the memory and growth lines too.
+
+### D3: The NVIDIA profile and the launcher's defaults
+What a run confirms goes into `scripts\play-logged.ps1`'s card profile or the launcher's defaults, for 8 GB cards
+first. `victory replay` resets this card's driver (rule 1).
+
+### E1: The driver's shader cache (the user, no code)
+NVIDIA Control Panel, Manage 3D settings, "Shader Cache Size": 10 GB or Unlimited. After a few runs, look whether
+`%LOCALAPPDATA%\NVIDIA\DXCache` grows past 4 GB. If the slow pipelines come back in runs without a new translator
+version, the cache let them go.
+
+### E2: Translator versions
+Every `TRANSLATOR_VERSION` bump changes every DXIL, so the driver compiles all again (the 1,291 slow ones: some
+50 minutes of worker time). Gather translator changes (B4, B17, E4) into one bump; after it `victory shaders` and
+`victory warm --used` with the game closed (the launcher's "Prepare now").
+
+### E3: Pipelines this card cannot make
+`victory warm --used` (play-logged runs it before each start) lists the pipelines earlier runs used that this card
+does not make (B10, B17).
+
+### E4: A smaller translation
+Where the census says it is big: selects (likely lanes kept out of a write) and bit casts between integer and float
+views of one register. Measure each change with `VICTORY_SHADER_CENSUS` and `translate --pipelines` on a few files
+before a version bump (E2).
+
+### E5: The list calls
+One `scripts\ask.ps1 profile 20` standing still (run 46): the `victory-list-*` threads' stacks say where the 11 us
+a call go (6 us on the 12900K). T13 after that.
+
+### E6: The driver's background work
+`VICTORY_D3D12_BACKGROUND=0` (T14) asks for `DISABLE_BACKGROUND_WORK`, which Microsoft allows in Windows' developer
+mode only; the log line says `ok=false` otherwise.
 
 ---
 
 ## 4. The runs
 
-Local times (UTC+1), the folder names under `out\runs\`. "World" is the median ms a frame over frame lines with
-500 draws or more and nothing being made, standing still unless said.
+The full table of runs 1 to 44 is in `git show 2283c5a:docs/PLAN-NVIDIA.md` (section 4). The ones that matter now:
 
-| Run | Folder | What changed | World | Learned |
+| Run | Folder | What changed | Frame (world, standing still) | Found |
 |---|---|---|---|---|
-| 3 | `2026-11-26_21-07-44` | `victory warm --used` beforehand | **249 ms** | the baseline |
-| 4 | `2026-11-26_21-54-34` | `VICTORY_SHARED_POOL=1`, `VICTORY_PIPELINE_SLOW_WORKERS=5` | 211 ms | waits for residency and mapping were the cost |
-| 5, 6 | `22-12-08`, `22-26-51` | pagefile 32-48 GB; a frame capture | 166 to 191 ms | capture `C:\victory-capture\capture-1` |
-| 7 | `2026-11-26_22-33-26` | `VICTORY_CARD_ROOM_FOR_TARGETS_MB=1900` | 165 ms | no passes without room |
-| 8 | `2026-11-26_22-41-09` | `VICTORY_CARD_BUFFERS_MIN_MB=1` | **100 ms** | the card read title buffers over PCIe |
-| 9 | `2026-11-26_22-50-53` | `VICTORY_LEVELS_ON_DEMAND=1` | 2-3 fps | worse |
-| 10 | `2026-11-26_22-56-57` | `VICTORY_TEXTURE_ROOM_PERCENT=80` | 100 ms | rooms black |
-| 11 to 11e | `23-03-27` and four more | `VICTORY_TEXTURE_MAX=512` | **97 ms**; 94-112 ms over five runs | the spread |
-| 12, 13 | `2026-11-27_01-27-42`, `01-42-37` | after the upstream merge | 126, then 101.6 ms | the merge costs nothing |
-| 15 | `2026-11-27_02-08-12` | `VICTORY_TEXTURE_LOOK_MS=500` | 96.9 ms | first try |
-| 16 | `2026-11-27_02-15-03` | `VICTORY_SUBMIT_FRAMES=2` | 99.9 ms | no gain |
-| 18 | `2026-11-27_02-36-53` | the fixed texture-lateness measure | - | waiting textures 4.0 s, our upload 14 ms |
-| 02-44 | `2026-11-27_02-44-04` | `VICTORY_TEXTURE_LOOK_MS=500` again | 101.2 ms | p95 334 to 122 over a whole run; into the profile |
-| 20 | `2026-11-27_10-08-15` | `VICTORY_PLACED_ORDER=1` | 95.5 ms | fill wait halved, more glitches; off |
-| 21 to 27 | `10-17-43` to `10-46-15` | captures, target dumps, pipeline skips (V1) | not timed | the window's black layer is `c720c39d47924869`'s |
-| 28 | `2026-11-27_11-25-45` | four trustno1 patches | 97.3 ms | submit thread 94 to 81 ms; kept |
-| 29 | `2026-11-27_11-34-23` | `VICTORY_CARD_BUFFERS_MB=1300`, `VICTORY_CARD_WINDOWS_MB=650` | 91.7 ms | within the spread; textures let go; off |
-| 30 | `2026-11-27_11-51-33` | translator fix for `2da4beb386509b77` | **94.5 ms** | the window is frosted glass |
-| 31 | `2026-11-27_12-14-35` | target dumps at the phone (`12-11-13` ended when the window lost focus) | not timed | the app is drawn into a 736x1280 target nothing reads |
-| 32, 33 | `2026-11-27_12-24-11`, `12-29-00` | `VICTORY_TARGET_WATCH=736x1280` | not timed | no view or texture starts in the target's memory |
-| 34 | `2026-11-27_15-52-39` | the host FidelityFX upscaler (FSR 3.1.6), translator 4 | **84.5 ms**, p95 92 (one run) | submit thread 86 to 57 ms, the 21 MB buffer gone; the picture soft with artefacts: not kept (A1) |
-| 35 | `2026-11-27_16-28-00` | 34 with `VICTORY_FFX_SHARPNESS=0.5`, pipelines warmed | 89.2 ms, p95 98 | sharper; jitter and vectors right; artefacts stay; cutscene loads late (A1) |
-| 36 | `2026-11-27_16-37-41` | 35 without the heat-haze pass `731a39171b568298` | 81.1 ms (75 s) | Lucia somewhat better, still poor; 4,387 textures let go a minute (A1) |
-| 37 | `2026-11-27_19-40-43` | DLSS (`-Dlss`), translator 4 | not timed (116.6 ms over the cutscene) | every upscaling by DLSS; hair much better; blocky light on the hair's edge (B7) |
-| 38 | `2026-11-27_19-56-43` | DLSS (`-Dlss`), timed | **88.5 ms**, p95 93.4 (19:59:33 to 20:01:33) | the submit thread waits 0 ms for the card; no textures let go; VRAM 7.4 GB (7.2); first of three-and-three (A5) |
-| 39 | `2026-11-27_20-11-48` | DLSS with the present hook | **86.6 ms**, p95 98.3 | Streamline sees each present; second DLSS run (A5) |
-| 40 | `2026-11-27_20-21-18` | baseline (no DLSS) | 94.3 ms, p95 102.9 | second baseline |
-| 41 | `2026-11-27_20-31-02` | DLSS | **78.0 ms**, p95 85.0 | third DLSS run |
-| 42 | `2026-11-27_20-40-21` | baseline | 93.0 ms, p95 98.6 | third baseline: DLSS 86.6 against 94.3 ms median; into the profile (A5) |
-| 43 | `2026-11-27_21-13-58` | the trustno1 merge (volumetrics widened, raw view clamp, slot heaps, probe filter), translator 5 | 74.6 ms, p95 81.1 (4,040 draws) | the squares on skin and hair gone (B7); haze while loading; the glass over Lucia (B8) |
-| 44 | `2026-11-27_21-57-03` | translator 6: three more compute pipelines (B4), only `6b82bc7d` refused | 85.6 ms, p95 90.4 (4,466 draws; 22:01:31 to 22:03:31); later samples 78.6 and 83.6 | the picture unchanged (the user); textures felt quicker: shown after waiting 4.0 s (5.7), memory-away waits 184 ms (765). The card's time per sample jumped 9 to 35 ms: whether `02384a60` costs time needs alternating runs |
+| 3 | `2026-11-26_21-07-44` | the start | 249 ms | |
+| 8 | `2026-11-26_22-41-09` | `VICTORY_CARD_BUFFERS_MIN_MB=1` | 100 ms | the biggest step |
+| 30 | `2026-11-27_11-...` | the window's translator fix | 94.5 ms | private 23.7 GB; the 21 MB buffer (A2) |
+| 33 | `2026-11-27_12-29-00` | long run (3 h 12 min) | 93.8 ms | the card flat; shapes 192,000 to 2.95 million (C5); 0 slots refused (C3) |
+| 38-42 | `2026-11-27_19-56-43` ... `20-40-21` | DLSS, three a side | **86.6** against 94.3 ms | A5 |
+| 43 | `2026-11-27_21-13-58` | the trustno1 merge, translator 5 | 74.6 ms | B7 solved; B8 seen |
+| 44 | `2026-11-27_21-57-03` | translator 6 | 85.6 ms (more draws) | three pipelines made |
+| 45 | `2026-11-28_01-41-23` | the shapes fix, `VICTORY_ALLOC_SITES=1` | 81.8 ms (not a timing run) | leak gone; memory map (section 1) |
+| 46 | `2026-11-28_20-12-21` | T1 (section 2.1): everything on by default, headroom 512 | 84.6 ms (run 45 81.2 in the same window; one run, within the spread) | private 24.7 GB (24.5), write-combined 8.8-9.0 GB (9.4), card 6.7 GB (7.1), textures let go 470 a minute (1,157); 203 of 204 resets skipped (`VICTORY_FRESH_OPEN`); host lists still grow (2,361 to 2,677 standing still) and a private 2 GiB block new in the map grew 265 to 628 MB: RAM +90 MB a minute standing still against +2 in run 45. **Found** (offline): our waiting lists let go (`list/thin.rs` `give_back_list`) were never freed: lists of ours count no reference, so `list_release` left them and their host lists alive (757 let go, alive +316 = the trimmed ones in the window); freed directly now |
+| 47 | `2026-11-28_20-33-05` | T1 again with the leak fix | 83.9 ms (run 45 81.2; one run, within the spread) | **leak gone**: standing still private +9 to 13 MB a minute over ten minutes (run 46 +90), host lists flat at ~1,930 (run 45 2,046), the 2 GiB block gone; private 23.6 GB median (run 45 24.5), RAM free 2.6 GB (1.8), write-combined 8.6 GB (9.4), card 6.65 GB (7.14), textures let go 261 a minute (1,157), made again 7.5 (7.4). Lists still made and freed ~50 a minute (churn of the 10 s idle rule): try `VICTORY_LIST_IDLE_MS=30000` |
+| 48 | `2026-11-28_20-52-24` | T23: `-RayTracing` (`VICTORY_BVH_BUILDER=1`) | **127-139 ms** standing still (7.2-7.9 fps) | the builder runs whole (0 draws dropped), no device loss; rooms get the title's indirect light (capture frame 1879). Cost: the card 78-90 ms a frame (35 without), and the submitting thread waits 78-93 ms a frame for one 176-byte fill of upload memory (`+0xb0` at `0x97aeff540`, the A4 fill) that the builder's writes now hold back. RAM 27.5 GB private, 0.6-1.0 GB free, 2.6 GB paged out to the page file; write-combined 9.2 GB; the card 6.7 GB. Next: T8 with ray tracing |
+| 49 | `2026-11-28_21-00-22` | T23 + T8: `-RayTracing -Extra 'VICTORY_FILL_TITLE=2'` | 136-155 ms standing still | **the phone's screen showed in the cutscene for the first time** (the user; the capture came too late): ray tracing or `FILL_TITLE=2`, not known which (B1). `FILL_TITLE=2` did not help: the 176-byte fill still waits 78-95 ms a frame, as shaders do write that page every frame (A4: do it on the card instead). Textures late with ray tracing: shown after 3.3 s with their memory there (0.14 s without) and 11.5 s after waiting (1.9 s), 7,414 slots waiting for their memory (~250 without), the card past the texture budget (6,714 of 6,562 MB, 728 passes without room). RAM 27.8 GB private but only 20.0-20.2 GB in memory: ~7.7 GB paged out, the title's heaps among it (4.4 GB, 3.1 without ray tracing); ray tracing costs about +3 GB of RAM (heaps +1.3, 23 more 64 MB blocks +1.5, write-combined +0.4). Ray tracing waits for C6 |
 
 ---
 
-## 5. Other forks and studies
+## 5. Other forks
 
 Cloned beside this repository (read only, never built or run): `C:\Users\milan\Documents\kelvaroq`,
-`...\trustno1`, `...\sley`. All share commit `0a43566` (the 7900 XTX fork, 2026-11-25) with this one, except
-Kelvaroq (patches on fxceless). Most of what they did before 2026-11-26 is already here under other ids: match
-by commit subject, not `git cherry`.
+`...\trustno1`, `...\sley`. Match their commits by subject, not `git cherry`.
 
 | Source | What it is | Taken | Worth taking next |
 |---|---|---|---|
-| **trustno1-coder/VIctory-NVIDIA** | many forks merged, on foxhound's base since 2026-11-26; RTX 5070 12 GB, 26-30 fps at 1440p with DLSS | runs 28 (four patches), 30 (codec_d's translator fix), DLSS (A5, foxhound's); the merge of 2026-11-27 evening (`0cef07e`): the volumetric light widened (`eeb17cc`, B7), raw views clamped to their buffer (`aec85ef`, `VICTORY_RAW_VIEW_CLAMP`, on), dynamic slots given back only to their own heap (`47747d6`), the violet probe garbage dropped (`826ba15`), fullscreen, English input method and mouse capture (`4a0c8ea`, `06afe63`: `VICTORY_FULLSCREEN`, `VICTORY_IME_ENGLISH`, `VICTORY_MOUSE_CAPTURE`, off by default) | foxhound's submit-thread and texture-queue work (`a7b8667`, `19720fe`, `2ad55e6`, `abf1020`, `4cee21f`: about 1 ms each, hand ports into a changed `host.rs`, after A4 has measured where the 51 ms go), the reflection stand-in (B3), `854f57f` (B4), FSR 3 frame generation (`29d8dbf`, 950 lines; poor at 12 fps), the F1 menu. Not taken: DLSS frame generation and Smooth Motion (RTX 40 and later), the MFG Unlocker (a third party's binary), its shader preload (our launcher's `warm` does it), the water switch (those programs are refused here) |
-| **Spaghetih/victory-sley-fork** | DoubleGhosty's cool_fox base, RTX 4070 Ti 12 GB, 17-24 fps Series S | the host FFX upscaler idea (A1), nine fixes (section 1) | `VICTORY_TEXTURE_NO_WAIT=0` (B2), wave32 ports (B4), `67028e2` readback reuse (unmeasured), the ambient setting read from a file (`376bdfa`) |
-| **Kelvaroq** | 65 patches on fxceless, RTX 5080 | ideas only | `0038`-`0040` direct constants (A4), `0052` paired waves (B4), `0054` texture eviction (C2) |
-| **Belobug** (upstream) | the base of this fork | merged at `aaf0f31` | sync again when it moves |
-| **The Codex studies** | four reports in Dutch on this repo and its runs | the measurements behind A2, A3, C1, C2, rule 5 | their per-run tables (the performance study's appendix) |
-
-sley's own measurements worth knowing: `VICTORY_CARD_BUFFERS_MIN_KB=64` with `VICTORY_CARD_BUFFERS_MB=2048` took
-its 12 GB card from 14 to 20 fps (CPU compares 180 MB a frame); on our 8 GB card the same direction cost textures
-(run 29). Port 1 and port 5, `VICTORY_WINDOWS_BAR_MB` and the touched list of card copies gave it nothing.
+| **trustno1-coder/VIctory-NVIDIA** | many forks merged; RTX 5070 12 GB, 26 to 30 fps at 1440p with DLSS; fxceless's base since 2026-11-27 | four patches, DLSS (foxhound's Streamline port), the merge of `0cef07e` (volumetrics, raw view clamp, slot heaps, probe filter, window input; not its reflection stand-in), `a7b8667` and part of `19720fe` by hand | the reflection stand-in `2db59d4`, `f89b79d`, `9b91d27`, `9f6fb77` (B11); `2ad55e6`, `abf1020`, `4cee21f` (A4); `854f57f` |
+| **fxceless/victory-fork** | the base of kelvaroq and VIctory-Fast; ray tracing on by default since 2026-11-27 | the spare-block bound (from pull request 1500) | `2eade68` texture blocks gated by the card's budget; the dynamic-slot wait (`a076776`); pull request 1500 (draft) bounds for 16 GiB RAM and 8 GiB cards; its ray-tracing fixes (B10) |
+| **maren-halv/VIctory-Fast** | cool_fox syncs; RX 9070 XT 16 GB: Series S 1080p **16.7 GB RAM**, 8.2 GB VRAM, ~30 fps | the heap pass dedup (`79a92c7`) | `allocator_pool_caps` (lists 96 to 128, preludes 16 to 24 by private bytes, `f1d9f52`); VRAM keep marks 82/90 %, texture room 84 %; shared-memory spill counted as pressure; the texture budget let-go (`d32bc4f`, T7) |
+| **kelvaroq** (stellarr-studio) | 65 patches on fxceless; its new memory layer and DXR build are not public | ideas; `0033` and a case of `0047` tried for B4 and taken out (no gain); `0047`'s reading of `0x218` (B9) | `0052` paired waves (B4, B17), `0054` texture level budget (B12, C6), `0038` to `0040` direct constants (A4), `0056` ray tracing (B10) |
+| **Spaghetih/victory-sley-fork** | cool_fox base, RTX 4070 Ti | the host FidelityFX idea, nine fixes | `VICTORY_TEXTURE_NO_WAIT=0` (B2, T16), `67028e2` readback reuse |
+| **Belobug** (upstream) | the base of this fork | merged at `aaf0f31` | sync when it moves |
 
 ---
 
@@ -656,30 +708,35 @@ its 12 GB card from 14 to 20 fps (CPU compares 180 MB a frame); on our 8 GB card
 
 ### How to read a run
 
-`out\runs\<time>\` holds `victory.log`, `stats.csv`, `settings.txt`, `summary.txt`, `world.txt` and `frames\`.
+`out\runs\<time>\` holds `victory.log`, `stdout.log`, `stats.csv`, `settings.txt`, `summary.txt`, `world.txt`,
+`frames\` and `ask\`.
 
 ```powershell
 scripts\compare-runs.ps1 out\runs\<run a> out\runs\<run b> -From1 <hh:mm:ss> -To1 <hh:mm:ss> -From2 <hh:mm:ss> -To2 <hh:mm:ss>
+scripts\ab-summary.ps1 out\runs\<run> -From <hh:mm:ss> -To <hh:mm:ss>
+scripts\watch-run.ps1 -Replay out\runs\<run>
 ```
 
 | What | Recognised by |
 |---|---|
-| Frame | `<fps> fps, <ms> ms/frame (<prep> preparing ...; <gpu> on the GPU; <back> copying back ...), <n> draws/frame, dropped ...` |
-| Card | `the card's clock per frame: ... (the card about <p>% busy ...) ... the submitting thread stood waiting for the card <ms> ms` |
-| Submit thread | `submissions prepared by a thread of ours ... that thread worked <ms> ms; threads of the title waited ... at presents` |
-| Traffic | `bytes of host copies over the bus per frame` (the busiest copies, by address and length) |
-| Whole copies | `copied whole (memory not watched)` |
-| Fill wait | `waited for flights, per frame: ... a fill of upload memory +0xf0 (last at 0x992738280)` |
+| Frame | `<fps> fps, <ms> ms/frame (<prep> preparing ...; <gpu> on the GPU; <back> copying back ...), <n> draws/frame` |
+| The submitting thread | `preparing per frame, the submitting thread: ...`; `waited for flights, per frame: ...` |
+| Memory | `copystat: memory: ...`, `memory of textures`, `memory, what holds it` (host lists alive), `memory, windows` (idle host lists, lists exchanged for a fit), `memory map` and `memory map, other private allocations by size` |
+| Growth | `memory growth a minute over the last 10 minutes` (private, own, shapes, windows, textures, card, shared, handles) |
+| What grows, by code | `memory by site` and `memory by site, grown most` (`VICTORY_ALLOC_SITES=1`) |
+| Lists | `list calls translated by threads of ours per frame (VICTORY_THIN)` (with our lists waiting and let go); `new host lists for the title's lists left open per frame` |
+| Pipelines | `host pipelines all made` (made, loaded, started early, title pipelines, shared) |
+| Placed views | `memory, placed views` |
+| The card's budget | `video memory as the system counts it`; with headroom `the card's budget less this much` |
 | Textures late | `textures shown, since the start (crate::texlate)` |
-| Memory | `video memory as the system counts it` (budget), `copystat: memory: ...` |
-| FidelityFX | `FidelityFX: selected PC upscaler` (A1) |
-| The phone | `watched target made`, `a placed view in a watched target's memory`, `a title texture in a watched target's memory` (B1) |
+| A/B phases | `A/B phase n bits b on [..]` |
+| Asks | `asked: ...`; `target capture requested` |
 
 ### What stays missing from the picture
 
 | What | Count | WP |
 |---|---|---|
-| Compute programs that do not translate | 3 | B4 |
-| Compute pipelines the driver refuses | 1 (6 before run 43; translator 6, offline) | B4 |
-| Pipelines through device methods `0x1c8` and `0x218` | thousands of calls | not planned (large; on every card) |
-| The ray-tracing structure builder (off) | 260 to 3,600 draws a frame | intended; B3 and B6 stand in |
+| Compute programs that do not translate | 3, all of the title's FidelityFX upscaler (only without DLSS) | B4 |
+| Compute pipelines the driver refuses | 1 (`6b82bc7d`, a visual effect) | B17 |
+| Pipelines through device method `0x1c8` | 16,384 calls or more | B9 |
+| The ray-tracing structure builder (off: `VICTORY_BVH_BUILDER` unset) | 260 to 3,600 draws a frame | B10 |

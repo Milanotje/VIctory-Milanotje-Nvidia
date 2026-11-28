@@ -62,7 +62,7 @@ struct Slot {
 const EVENTS: usize = 1 << 20;
 const STACKS: usize = 1 << 16;
 /// Return addresses of a stack.
-pub(super) const DEPTH: usize = 14;
+pub(crate) const DEPTH: usize = 14;
 
 static ON: AtomicBool = AtomicBool::new(false);
 static SLOTS: AtomicPtr<Slot> = AtomicPtr::new(std::ptr::null_mut());

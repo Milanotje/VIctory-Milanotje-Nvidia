@@ -7,7 +7,7 @@
 # -More      other settings: -More @{VICTORY_FRAME_INTERVAL_MS='16.667'}
 # -Profile   <from>,<to>: sample the busiest threads' stacks between those seconds after the start
 #            (VICTORY_PROFILE, crates/victory-loader/src/profile.rs) into profile.txt
-# -NoCardProfile  leave out the settings this PC's card gets (docs/PLAN-NVIDIA.md, B2)
+# -NoCardProfile  leave out the settings this PC's card gets (docs/PLAN-NVIDIA.md, D3)
 # -CaptureWorld   also saves pictures through the world's first minutes (every 8th frame, VICTORY_CAPTURE_WORLD):
 #                 to compare a cutscene between runs; costs some time a frame, so not for timing runs
 # -Dlss           DLSS in place of the title's upscaler (VICTORY_DLSS=1), with NVIDIA's Streamline files from
@@ -26,6 +26,7 @@
 #   settings.txt  the PC and the switches of this run
 #   summary.txt   written when the title ends
 #   frames\       presented frames whose number is a power of two, half size
+#   ask\          what scripts\ask.ps1 asks for while the title runs, and the profiles it made
 # Run it from a normal window, not as administrator. F3 shows and hides the panel.
 param(
     [Parameter(Mandatory)][string]$Exe,
@@ -73,7 +74,10 @@ if ($Console -eq 'series-x') { $settings.VICTORY_OUTPUT = '1920x1080' }
 $settings.VICTORY_PANEL = '1'
 $settings.VICTORY_PIPELINE_BOOK = '1'
 $settings.VICTORY_CAPTURE = Join-Path $run 'frames'
-# Per card (docs/PLAN-NVIDIA.md, B2/D1): settings that measured better on it. Empty until a run shows a gain.
+# What can be asked for while the title runs: scripts\ask.ps1 memory | stacks | profile <s> | capture.
+$settings.VICTORY_ASK_DIR = Join-Path $run 'ask'
+$settings.VICTORY_CAPTURE_TRIGGER = '1'
+# Per card (docs/PLAN-NVIDIA.md, D3): settings that measured better on it. Empty until a run shows a gain.
 $cardName = (Get-CimInstance Win32_VideoController | Where-Object { $_.Name -match 'NVIDIA|AMD|Radeon|Intel' } | Select-Object -First 1).Name
 $cardProfile = @{}
 if (-not $NoCardProfile -and $cardName -match 'NVIDIA') {
@@ -117,7 +121,7 @@ if ($Profile) {
 }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 
-# Memory before the start (docs/PLAN-NVIDIA.md, A2): run 3 reached 41.8 of 41.9 GB of commit.
+# Memory before the start (docs/PLAN-NVIDIA.md, C6): run 3 reached 41.8 of 41.9 GB of commit.
 $os0 = Get-CimInstance Win32_OperatingSystem
 $commitFreeGb = $os0.FreeVirtualMemory / 1MB
 $ramFreeGb = $os0.FreePhysicalMemory / 1MB
@@ -176,7 +180,10 @@ if (-not $NoWarm) {
     Write-Host 'Making the pipelines earlier runs used (victory warm --used)...'
     & $victory warm --used 2>&1 | Select-Object -Last 2 | ForEach-Object { Write-Host "  $_" }
 }
-Write-Host "Starting the title ($Console, 1080p, no ray tracing). Close its window to end the run."
+$output = if ($settings.VICTORY_OUTPUT) { $settings.VICTORY_OUTPUT } else { '1920x1080' }
+$rays = if ($settings.VICTORY_BVH_BUILDER -eq '1') { 'ray tracing' } else { 'no ray tracing' }
+$upscaler = if ($settings.VICTORY_DLSS -eq '1') { 'DLSS' } elseif ($settings.VICTORY_FSR_4K) { "FSR 4K $($settings.VICTORY_FSR_4K)" } else { "the title's upscaler" }
+Write-Host "Starting the title ($Console, $output, $upscaler, $rays). Close its window to end the run."
 $arguments = @('run', "`"$Exe`"", '--execute', '--console', $Console)
 $p = Start-Process -FilePath $victory -ArgumentList $arguments -WorkingDirectory $root -NoNewWindow -PassThru `
     -RedirectStandardOutput (Join-Path $run 'stdout.log') -RedirectStandardError $log

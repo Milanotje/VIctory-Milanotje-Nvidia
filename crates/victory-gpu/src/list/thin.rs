@@ -29,7 +29,7 @@
 
 use super::*;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use crate::descriptor::RtvRecord;
@@ -66,6 +66,9 @@ pub(super) struct Front {
     words: Vec<u64>,
     closed: bool,
     submitted: bool,
+    /// The uses of the host list of its last recording translated to its
+    /// end: what the next one likely takes ([`super::fit`]).
+    last: u32,
 }
 
 impl Drop for Front {
@@ -88,8 +91,11 @@ impl Front {
 
     /// Begins a recording, with `pipeline` bound.
     pub(super) fn begin(&mut self, kind: u32, pipeline: This) {
+        if let Some(size) = self.recording.as_ref().map(|r| r.size.load(Relaxed)).filter(|&s| s > 0) {
+            self.last = size;
+        }
         self.leave();
-        self.recording = Some(Arc::new(Recording::new(kind)));
+        self.recording = Some(Arc::new(Recording::new(kind, self.last)));
         self.closed = false;
         self.submitted = false;
         self.put(RESET, &[pipeline as u64]);
@@ -164,8 +170,12 @@ static WORDS: Mutex<Vec<Vec<u64>>> = Mutex::new(Vec::new());
 /// Recordings with words to translate.
 static READY: Mutex<VecDeque<Arc<Recording>>> = Mutex::new(VecDeque::new());
 static WORK: Condvar = Condvar::new();
-/// Lists of ours nobody uses, closed.
-static BACKS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+/// Lists of ours nobody uses, closed, and since when each waits
+/// ([`crate::host::coarse_ms`]); the oldest at the bottom.
+static BACKS: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
+/// Lists of ours let go since the start for waiting too long
+/// ([`give_back_list`]).
+static BACKS_TRIMMED: AtomicU64 = AtomicU64::new(0);
 /// Since the last line of the log: streams handed over; calls translated and
 /// the microseconds that took (all threads), recordings translated, and
 /// recordings let go of in the middle.
@@ -185,6 +195,10 @@ pub(crate) struct Recording {
     done: AtomicBool,
     moved: Condvar,
     abandoned: AtomicBool,
+    /// The uses its title list's last recording took, and the uses this one
+    /// took once translated to its end (0 before).
+    want: u32,
+    size: AtomicU32,
 }
 
 #[derive(Default)]
@@ -203,13 +217,15 @@ struct Inner {
 }
 
 impl Recording {
-    fn new(kind: u32) -> Self {
+    fn new(kind: u32, want: u32) -> Self {
         Recording {
             kind,
             inner: Mutex::default(),
             done: AtomicBool::new(false),
             moved: Condvar::new(),
             abandoned: AtomicBool::new(false),
+            want,
+            size: AtomicU32::new(0),
         }
     }
 
@@ -225,9 +241,30 @@ impl Recording {
         }
     }
 
-    /// The list of ours it went to (null: it was never begun).
+    /// The list of ours it went to (null: it was never begun, or it went back
+    /// once its submission took what it recorded, [`Recording::sent`]).
     pub(crate) fn back(&self) -> This {
         held(&self.inner).back as This
+    }
+
+    /// Its submission took the host list it recorded (`crate::queue::behind`,
+    /// the line's unfolding): with [`back_early`] its list of ours, which holds
+    /// only a new, empty host list now, goes back for the next recording at
+    /// once, not when the title begins its list's next recording.
+    pub(crate) fn sent(&self) {
+        if !back_early() {
+            return;
+        }
+        let back = {
+            let mut inner = held(&self.inner);
+            if !inner.closed {
+                return;
+            }
+            std::mem::take(&mut inner.back)
+        };
+        if back != 0 {
+            give_back_list(back);
+        }
     }
 
     /// Translates what there is.
@@ -243,7 +280,7 @@ impl Recording {
                     return;
                 };
                 if inner.back == 0 {
-                    inner.back = back_list(self.kind) as usize;
+                    inner.back = back_list(self.kind, self.want) as usize;
                 }
                 (chunk, inner.back as This)
             };
@@ -255,6 +292,9 @@ impl Recording {
             inner.kept.push(chunk);
             if closed {
                 inner.closed = true;
+                if let Some(host) = super::host_list(back) {
+                    self.size.store(host.list.uses(), Relaxed);
+                }
                 let kept = std::mem::take(&mut inner.kept);
                 self.done.store(true, Release);
                 self.moved.notify_all();
@@ -277,7 +317,7 @@ impl Drop for Recording {
                 STATS[3].fetch_add(1, Relaxed);
                 super::close(inner.back as This);
             }
-            held(&BACKS).push(inner.back);
+            give_back_list(inner.back);
         }
     }
 }
@@ -292,11 +332,60 @@ fn give_back(streams: Vec<Vec<u64>>) {
     }
 }
 
-/// A list of ours, closed.
-fn back_list(kind: u32) -> This {
-    if let Some(back) = held(&BACKS).pop() {
+/// Whether a recording's list of ours goes back as soon as its submission
+/// took what it recorded (`VICTORY_THIN_BACK_EARLY=1`; off by default: when
+/// the title begins its list's next recording or releases it, as before).
+///
+/// Each of the title's lists keeps its last recording, and with it a list of
+/// ours and that list's new host list (an allocator and a list, 841 KB on
+/// the RTX 3070 before anything is recorded, and a prelude), until the title
+/// resets it: the 630 lists the title made held as many lists of ours, most
+/// of them doing nothing. Run 45 ended with 2,046 host lists alive, every one
+/// ever made. A recording submitted again without a reset ran its new, empty
+/// host list before; with this it runs nothing, the same.
+fn back_early() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_THIN_BACK_EARLY").is_some_and(|v| v == "1"))
+}
+
+/// Puts list of ours `back` among those nobody uses, and lets go of those
+/// that waited longer than idle host lists may (`VICTORY_LIST_IDLE_MS`), the
+/// newest 32 always kept: what a loading screen once needed stayed for the
+/// run, each with its host list. At most four go at a time (this may run
+/// under the line's lock).
+fn give_back_list(back: usize) {
+    let now = crate::host::coarse_ms();
+    let gone: Vec<usize> = {
+        let mut backs = held(&BACKS);
+        backs.push((back, now));
+        let stale = super::stale(backs.iter().map(|b| b.1), now, super::idle_ms(), super::IDLE_FLOOR).min(4);
+        backs.drain(..stale).map(|b| b.0).collect()
+    };
+    BACKS_TRIMMED.fetch_add(gone.len() as u64, Relaxed);
+    for back in gone {
+        // SAFETY: a list of ours (`back_list`'s box), closed and named by
+        // nothing. Never handed to the title, it counts no reference, so
+        // `list_release` would leave it and its host list alive (run 46:
+        // 757 let go, none freed, host lists +40 a minute standing still).
+        drop(unsafe { Box::from_raw(back as *mut List) });
+    }
+}
+
+/// For the frame-rate line: lists of ours waiting now, and let go since the
+/// start.
+fn backs_line() -> (usize, u64) {
+    (held(&BACKS).len(), BACKS_TRIMMED.load(Relaxed))
+}
+
+/// A list of ours, closed, for a recording of about `want` uses.
+fn back_list(kind: u32, want: u32) -> This {
+    if let Some((back, _)) = held(&BACKS).pop() {
         // SAFETY: a list of ours nobody uses.
-        unsafe { (*(back as *mut List)).kind = kind };
+        unsafe {
+            let list = &mut *(back as *mut List);
+            list.kind = kind;
+            super::fit(&mut list.host, want);
+        }
         return back as This;
     }
     let list: This = Box::into_raw(super::boxed(kind, std::ptr::null(), false)).cast_const().cast();
@@ -354,13 +443,15 @@ pub(crate) fn line(frames: f64) {
         return;
     }
     let s: Vec<f64> = STATS.iter().map(|s| s.swap(0, Relaxed) as f64 / frames).collect();
+    let (waiting, trimmed) = backs_line();
     tracing::info!(
-        "list calls translated by threads of ours per frame (VICTORY_THIN): {:.0} in {:.1} ms (all threads), {:.1} lists, {:.1} pieces; left in the middle {:.2}",
+        "list calls translated by threads of ours per frame (VICTORY_THIN): {:.0} in {:.1} ms (all threads), {:.1} lists, {:.1} pieces; left in the middle {:.2};          lists of ours waiting for a recording {waiting}, let go for waiting too long since the start {trimmed} (VICTORY_THIN_BACK_EARLY: {})",
         s[0],
         s[1] / 1000.0,
         s[2],
         CHUNKS.swap(0, Relaxed) as f64 / frames,
-        s[3]
+        s[3],
+        if back_early() { "on" } else { "off" },
     );
 }
 
@@ -910,7 +1001,7 @@ mod tests {
     #[test]
     fn a_stream_gives_back_what_was_written() {
         let mut f = Front::default();
-        f.recording = Some(Arc::new(Recording::new(0)));
+        f.recording = Some(Arc::new(Recording::new(0, 0)));
         f.put(Plain::DRAW_INDEXED as u64, &[3, 1, 0, Word::word(-7i32), 5]);
         let viewport = [1.0f32, 2.0, 3.0, 4.0, 0.0, 1.0];
         f.put_with(VIEWPORTS, &[1], &[bytes_of(viewport.as_ptr(), 6)]);

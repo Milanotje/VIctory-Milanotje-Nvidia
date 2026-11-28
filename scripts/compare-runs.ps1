@@ -1,4 +1,4 @@
-# Puts runs of scripts\play-logged.ps1 side by side (docs/PLAN-NVIDIA.md, A1).
+# Puts runs of scripts\play-logged.ps1 side by side (docs/PLAN-NVIDIA.md, D2).
 #   scripts\compare-runs.ps1 out\runs\<a> out\runs\<b> [-From2 21:18:47 -To2 21:20:48]
 # Only world frames count: frame lines with 500 draws or more and no pipelines being made.
 # -From/-To (local time, HH:mm:ss) limit a run to a window, e.g. while standing still.

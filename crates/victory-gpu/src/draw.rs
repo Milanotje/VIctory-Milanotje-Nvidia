@@ -877,6 +877,11 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
         ranges.forget_part(part, parts);
         let mut slots = host.buffer_slots_of::<{ HEAP_ROUND as u32 }>(part);
         slots.extend(changed);
+        // A written slot of this pass's part was in both: looked at twice,
+        // and a written view's range noted twice (maren-halv/VIctory-Fast
+        // 79a92c7 dedups the same).
+        slots.sort_unstable();
+        slots.dedup();
         slots
     } else {
         changed

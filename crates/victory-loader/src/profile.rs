@@ -119,6 +119,19 @@ pub fn profile_on_schedule(phase: fn() -> u32) {
     });
 }
 
+/// A profile of the next `seconds` (1 to 120), sampled every 2 ms as
+/// `VICTORY_PROFILE`'s, into `file`, on a thread of its own: asked for while
+/// the title runs (the app's `VICTORY_ASK_DIR`).
+pub fn profile_now(seconds: f64, file: String, phase: fn() -> u32) {
+    let Ok(to) = Duration::try_from_secs_f64(seconds.clamp(1.0, 120.0)) else {
+        return;
+    };
+    // (A start a moment ahead: the window's turn comes on time, not "late";
+    // 1 ms was too little for a thread started under load, run 46.)
+    let start = Instant::now() + Duration::from_millis(50);
+    std::thread::spawn(move || profile((Duration::ZERO, to, Duration::from_millis(2), file), start, phase));
+}
+
 fn profile((from, to, every, file): (Duration, Duration, Duration, String), start: Instant, phase: fn() -> u32) {
     std::thread::sleep(from.saturating_sub(start.elapsed()));
     match turn(from, to, start.elapsed()) {

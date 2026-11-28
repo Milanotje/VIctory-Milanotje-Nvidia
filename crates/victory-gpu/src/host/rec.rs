@@ -13,7 +13,7 @@
 //! its upload followed by the next texture's aliasing).
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
@@ -44,11 +44,37 @@ pub(crate) struct Rec {
     list: ID3D12GraphicsCommandList,
     any: AtomicBool,
     held: Mutex<Held>,
+    /// Uses of the list since its last reset, and the most of any recording:
+    /// its allocator keeps room for that recording (`crate::list` fits lists
+    /// to recordings by it, `VICTORY_LIST_FIT`).
+    uses: AtomicU32,
+    room: AtomicU32,
 }
 
 impl Rec {
     pub(crate) fn new(list: ID3D12GraphicsCommandList) -> Self {
-        Self { list, any: AtomicBool::new(false), held: Mutex::new(Held(Vec::new())) }
+        Self {
+            list,
+            any: AtomicBool::new(false),
+            held: Mutex::new(Held(Vec::new())),
+            uses: AtomicU32::new(0),
+            room: AtomicU32::new(0),
+        }
+    }
+
+    /// Uses of the list since its last reset.
+    pub(crate) fn uses(&self) -> u32 {
+        self.uses.load(Relaxed)
+    }
+
+    /// The most uses of any recording since the list was made.
+    pub(crate) fn room(&self) -> u32 {
+        self.room.load(Relaxed).max(self.uses())
+    }
+
+    /// Before the list's reset: its recording counts towards its room.
+    pub(crate) fn settle_room(&self) {
+        self.room.fetch_max(self.uses.swap(0, Relaxed), Relaxed);
     }
 
     /// Records `barriers` now, or holds them for the next use of the list.
@@ -59,6 +85,7 @@ impl Rec {
         if barriers.is_empty() {
             return;
         }
+        self.uses.store(self.uses.load(Relaxed).wrapping_add(1), Relaxed);
         if !on() {
             // (What was held while it was on goes first.)
             if self.any.load(Relaxed) {
@@ -117,6 +144,9 @@ impl std::ops::Deref for Rec {
 
     /// The list, with what is held recorded first.
     fn deref(&self) -> &ID3D12GraphicsCommandList {
+        // (A load and a store, not an atomic add: one thread records a list
+        // at a time, and a count a little off does no harm.)
+        self.uses.store(self.uses.load(Relaxed).wrapping_add(1), Relaxed);
         if self.any.load(Relaxed) {
             self.flush();
         }

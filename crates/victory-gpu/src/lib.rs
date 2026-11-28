@@ -130,6 +130,14 @@ pub fn frame_phase() -> u32 {
     copystat::phase()
 }
 
+/// Logs the memory lines and the memory map now, asked for while the title
+/// runs (`VICTORY_ASK_DIR`): the walk takes about a second, on the caller's
+/// thread.
+#[cfg(all(windows, feature = "diagnostics"))]
+pub fn memory_now() {
+    copystat::memory_now();
+}
+
 /// Frames the title has begun (its frame waits that ended), for logs.
 pub fn frames_begun() -> u64 {
     frame::current()

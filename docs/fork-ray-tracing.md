@@ -6,6 +6,13 @@ card's time a frame (the dorm: 75 of 90 ms busy against 34 of 64). Off by
 default. **`VICTORY_AMBIENT=1`** puts an estimate of that light in its place
 for next to nothing (below).
 
+On the NVIDIA fork's RTX 3070 (2026-11-28): the 52 builder programs translate
+at 32 lanes and every one makes its pipeline (checked offline with
+`VICTORY_HOST_WAVE=32 victory translate --pipelines`), and so do the trace
+programs of `shaders.rpf`. The builder has not been run on that card yet; the
+launcher's `-RayTracing` sets `VICTORY_BVH_BUILDER=1`. The NVIDIA profile runs
+the stand-in at `VICTORY_AMBIENT=0.8`. See `docs/PLAN-NVIDIA.md`, B10 and B11.
+
 ## What the title does
 
 The title's indirect light (probes, bounce, reflections) and the

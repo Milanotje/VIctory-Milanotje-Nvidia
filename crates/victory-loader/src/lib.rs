@@ -57,7 +57,7 @@ pub use resolve::{ImportResolver, Provenance, Resolution};
 #[cfg(all(windows, feature = "diagnostics"))]
 pub use stacks::{dump_stacks, dump_stacks_on_schedule};
 #[cfg(all(windows, feature = "diagnostics"))]
-pub use profile::profile_on_schedule;
+pub use profile::{profile_now, profile_on_schedule};
 #[cfg(windows)]
 pub use threads::{disable_thread_calls, set_before_thread_shutdown};
 #[cfg(windows)]

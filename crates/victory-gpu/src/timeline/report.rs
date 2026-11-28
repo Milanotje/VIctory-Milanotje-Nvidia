@@ -85,7 +85,7 @@ impl Threads {
 }
 
 /// Names of addresses.
-pub(super) struct Names {
+pub(crate) struct Names {
     known: HashMap<usize, String>,
     symbols: Option<Symbols>,
 }
@@ -151,7 +151,7 @@ impl Symbols {
 }
 
 impl Names {
-    pub(super) fn new() -> Names {
+    pub(crate) fn new() -> Names {
         Names {
             known: HashMap::new(),
             symbols: Symbols::load(),
@@ -196,13 +196,16 @@ impl Names {
 
     /// Where a stack says the thread was: the innermost functions that are
     /// not the standard library's or this module's.
-    fn site(&mut self, stack: &[usize; DEPTH]) -> String {
+    pub(crate) fn site(&mut self, stack: &[usize; DEPTH]) -> String {
         let mut parts: Vec<String> = Vec::new();
         for &address in stack.iter().take_while(|a| **a != 0) {
             let name = self.of(address);
             let plain = name.trim_start_matches('<').trim_start_matches("impl$").trim_start_matches(|c: char| c.is_ascii_digit());
-            let skipped = ["std::", "core::", "alloc::", "windows_core::", "windows::"].iter().any(|p| plain.starts_with(p))
-                || ["timeline::hooks::", "timeline::record::"].iter().any(|p| name.contains(p))
+            let skipped = ["std::", "core::", "alloc::", "hashbrown::", "windows_core::", "windows::"].iter().any(|p| plain.starts_with(p))
+                // (And the allocator's own frames, for `copystat`'s sites.)
+                || ["timeline::hooks::", "timeline::record::", "copystat::impl$", "copystat::sites::", "__rust_", "__rdl_"]
+                    .iter()
+                    .any(|p| name.contains(p))
                 || ["KERNEL", "ntdll", "kernel"].iter().any(|p| name.starts_with(p));
             if !skipped {
                 parts.push(name.replace("victory_gpu::", "").replace("victory_hle::", "hle::"));

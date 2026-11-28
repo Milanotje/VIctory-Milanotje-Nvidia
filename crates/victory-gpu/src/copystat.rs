@@ -452,6 +452,9 @@ unsafe impl std::alloc::GlobalAlloc for Counting {
         if !at.is_null() {
             own(layout.size(), true);
             big(at, layout.size(), true);
+            if sites::ON.load(Relaxed) {
+                sites::made(at, layout.size());
+            }
         }
         at
     }
@@ -462,6 +465,9 @@ unsafe impl std::alloc::GlobalAlloc for Counting {
         if !at.is_null() {
             own(layout.size(), true);
             big(at, layout.size(), true);
+            if sites::ON.load(Relaxed) {
+                sites::made(at, layout.size());
+            }
         }
         at
     }
@@ -469,11 +475,20 @@ unsafe impl std::alloc::GlobalAlloc for Counting {
     unsafe fn dealloc(&self, at: *mut u8, layout: std::alloc::Layout) {
         own(layout.size(), false);
         big(at, layout.size(), false);
+        // (Before the block is given back: another thread may get its
+        // address next.)
+        if sites::ON.load(Relaxed) {
+            sites::released(at, layout.size());
+        }
         // SAFETY: the caller's contract, passed on.
         unsafe { std::alloc::System.dealloc(at, layout) };
     }
 
     unsafe fn realloc(&self, at: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
+        let followed = sites::ON.load(Relaxed);
+        if followed {
+            sites::released(at, layout.size());
+        }
         // SAFETY: the caller's contract, passed on.
         let moved = unsafe { std::alloc::System.realloc(at, layout, size) };
         if !moved.is_null() {
@@ -482,12 +497,282 @@ unsafe impl std::alloc::GlobalAlloc for Counting {
             big(at, layout.size(), false);
             big(moved, size, true);
         }
+        if followed {
+            // A failed move leaves the old block alive.
+            if moved.is_null() { sites::made(at, layout.size()) } else { sites::made(moved, size) }
+        }
         moved
     }
 }
 
 #[global_allocator]
 static HEAP: Counting = Counting;
+
+/// Where our blocks alive now were made (`VICTORY_ALLOC_SITES=1`): a heap
+/// profile by call site, as dhat and heaptrack keep one, inside
+/// [`Counting`]. Blocks of 64 KiB and more are all followed, smaller ones
+/// one in 64 by their address (counted 64 times); for each its stack is
+/// taken (`RtlCaptureStackBackTrace`) and the bytes alive are summed by
+/// stack. The memory lines then name the sites that hold the most and
+/// those that grew most: what [`OWN`] counts by size, by whose it is (the
+/// shapes' leak of run 2026-11-27_12-29-00 was found by hand). Nothing here
+/// allocates or locks: fixed tables of atomics; a table full is a block or
+/// stack not followed, counted. Costs a stack walk per followed block:
+/// for leak runs, not timing runs.
+mod sites {
+    use super::Relaxed;
+    use crate::timeline::record::DEPTH;
+    use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize};
+
+    /// Stacks kept; the last place takes those that do not fit (4,096 were
+    /// too few: 93 MB found no place in the first five minutes of run
+    /// 2026-11-28_01-41-23).
+    pub(super) const SITES: usize = 16384;
+    /// The innermost frames a site is told apart by: deeper callers only
+    /// split one site into many (`Indirects::note` was three).
+    const KEYED: usize = 10;
+    /// Blocks followed at once.
+    const BLOCKS: usize = 1 << 17;
+    /// A block given back (its place in [`BLOCK_AT`] free for another, but
+    /// not the end of a search).
+    const GONE: usize = 1;
+    /// Smaller blocks followed one in this many.
+    const SAMPLE: u64 = 64;
+    const ALWAYS: usize = 64 << 10;
+
+    pub(super) static ON: AtomicBool = AtomicBool::new(false);
+    static SITE_KEY: [AtomicU32; SITES] = [const { AtomicU32::new(0) }; SITES];
+    static SITE_STACK: [[AtomicUsize; DEPTH]; SITES] = [const { [const { AtomicUsize::new(0) }; DEPTH] }; SITES];
+    /// Bytes and blocks alive by site (followed ones, weighted).
+    pub(super) static SITE_BYTES: [AtomicI64; SITES] = [const { AtomicI64::new(0) }; SITES];
+    pub(super) static SITE_BLOCKS: [AtomicI64; SITES] = [const { AtomicI64::new(0) }; SITES];
+    static BLOCK_AT: [AtomicUsize; BLOCKS] = [const { AtomicUsize::new(0) }; BLOCKS];
+    static BLOCK_SITE: [AtomicU32; BLOCKS] = [const { AtomicU32::new(0) }; BLOCKS];
+    static BLOCK_BYTES: [AtomicU64; BLOCKS] = [const { AtomicU64::new(0) }; BLOCKS];
+    /// Blocks not followed for want of room in [`BLOCK_AT`].
+    pub(super) static MISSED: AtomicU64 = AtomicU64::new(0);
+
+    /// `at` mixed: its top six bits pick the sampled blocks, bits 20 and up
+    /// a block's place ([`place`]), independently.
+    fn spread(at: usize) -> u64 {
+        ((at as u64) >> 4).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    }
+
+    fn place(at: usize) -> usize {
+        (spread(at) >> 20) as usize % BLOCKS
+    }
+
+    /// The bytes a block of `size` at `at` counts for if it is followed.
+    fn weight(at: usize, size: usize) -> Option<u64> {
+        if size >= ALWAYS {
+            Some(size as u64)
+        } else if spread(at) >> 58 == 0 {
+            Some(size as u64 * SAMPLE)
+        } else {
+            None
+        }
+    }
+
+    /// The place of the calling stack in the site tables.
+    #[inline(never)]
+    fn site() -> usize {
+        let mut frames = [0usize; DEPTH];
+        // SAFETY: room for `DEPTH` return addresses; nothing allocated.
+        unsafe {
+            windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace(
+                1,
+                DEPTH as u32,
+                frames.as_mut_ptr().cast(),
+                std::ptr::null_mut(),
+            );
+        }
+        // FNV-1a over the innermost [`KEYED`] frames.
+        let hash = frames[..KEYED]
+            .iter()
+            .fold(0x811c_9dc5u32, |h, &f| (h ^ (f as u32 ^ (f >> 32) as u32)).wrapping_mul(0x0100_0193));
+        let key = hash.max(1);
+        let first = key as usize % (SITES - 1);
+        for probe in 0..64 {
+            let i = (first + probe) % (SITES - 1);
+            match SITE_KEY[i].compare_exchange(0, key, Relaxed, Relaxed) {
+                Ok(_) => {
+                    for (place, frame) in SITE_STACK[i].iter().zip(frames) {
+                        place.store(frame, Relaxed);
+                    }
+                    return i;
+                }
+                Err(k) if k == key => return i,
+                Err(_) => {}
+            }
+        }
+        SITES - 1
+    }
+
+    /// A block of `size` bytes was made at `at`.
+    pub(super) fn made(at: *mut u8, size: usize) {
+        let at = at as usize;
+        let Some(bytes) = weight(at, size) else { return };
+        let site = site();
+        let first = place(at);
+        for probe in 0..256 {
+            let i = (first + probe) % BLOCKS;
+            let held = BLOCK_AT[i].load(Relaxed);
+            if (held == 0 || held == GONE) && BLOCK_AT[i].compare_exchange(held, at, Relaxed, Relaxed).is_ok() {
+                BLOCK_SITE[i].store(site as u32, Relaxed);
+                BLOCK_BYTES[i].store(bytes, Relaxed);
+                SITE_BYTES[site].fetch_add(bytes as i64, Relaxed);
+                SITE_BLOCKS[site].fetch_add(1, Relaxed);
+                return;
+            }
+        }
+        MISSED.fetch_add(1, Relaxed);
+    }
+
+    /// The block of `size` bytes at `at` was given back.
+    pub(super) fn released(at: *mut u8, size: usize) {
+        let at = at as usize;
+        if weight(at, size).is_none() {
+            return;
+        }
+        let first = place(at);
+        for probe in 0..256 {
+            let i = (first + probe) % BLOCKS;
+            match BLOCK_AT[i].load(Relaxed) {
+                0 => return,
+                held if held == at => {
+                    let site = BLOCK_SITE[i].load(Relaxed) as usize;
+                    let bytes = BLOCK_BYTES[i].load(Relaxed) as i64;
+                    SITE_BYTES[site].fetch_sub(bytes, Relaxed);
+                    SITE_BLOCKS[site].fetch_sub(1, Relaxed);
+                    BLOCK_AT[i].store(GONE, Relaxed);
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Site `i`'s stack (zeros where it had fewer frames).
+    pub(super) fn stack(i: usize) -> [usize; DEPTH] {
+        std::array::from_fn(|k| SITE_STACK[i][k].load(Relaxed))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn alive() -> (i64, i64) {
+            (SITE_BYTES.iter().map(|b| b.load(Relaxed)).sum(), SITE_BLOCKS.iter().map(|b| b.load(Relaxed)).sum())
+        }
+
+        /// Blocks made and given back leave nothing; a small one followed
+        /// counts for 64; one not followed is not counted. (Addresses no
+        /// real block has: only the tables are touched; `ON` stays off.)
+        #[test]
+        fn blocks_given_back_leave_their_sites() {
+            let before = alive();
+            let big = 0x7_1000_0000_0000usize;
+            made(big as *mut u8, 1 << 20);
+            assert_eq!(alive(), (before.0 + (1 << 20), before.1 + 1));
+            let small = (0..1 << 20).map(|k| 0x7_2000_0000_0000usize + k * 16).find(|&a| weight(a, 32).is_some()).unwrap();
+            let unseen = (0..1 << 20).map(|k| 0x7_3000_0000_0000usize + k * 16).find(|&a| weight(a, 32).is_none()).unwrap();
+            made(small as *mut u8, 32);
+            made(unseen as *mut u8, 32);
+            assert_eq!(alive(), (before.0 + (1 << 20) + 32 * 64, before.1 + 2));
+            released(big as *mut u8, 1 << 20);
+            released(small as *mut u8, 32);
+            released(unseen as *mut u8, 32);
+            assert_eq!(alive(), before);
+        }
+    }
+}
+
+/// A snapshot of the sites' bytes alive, the one of the line before (if
+/// any), and their blocks alive, for [`name_sites`].
+type SitesSeen = (Vec<i64>, Option<Vec<i64>>, Vec<i64>);
+
+/// With `VICTORY_ALLOC_SITES=1`, every fifth minute: the sites holding the
+/// most of our memory alive ([`sites`]) and those that grew most since the
+/// last such line, by name. The names are looked up on a thread of its own
+/// (the first look loads our symbols, seconds), not on the caller's.
+fn log_sites() {
+    static LAST: Mutex<Option<(u64, Vec<i64>)>> = Mutex::new(None);
+    static NAMER: Mutex<Option<std::sync::mpsc::Sender<SitesSeen>>> = Mutex::new(None);
+    if !sites::ON.load(Relaxed) {
+        return;
+    }
+    let now = now_us() / 1000;
+    let bytes: Vec<i64> = sites::SITE_BYTES.iter().map(|b| b.load(Relaxed)).collect();
+    let blocks: Vec<i64> = sites::SITE_BLOCKS.iter().map(|b| b.load(Relaxed)).collect();
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if last.as_ref().is_some_and(|(at, _)| now.saturating_sub(*at) < 5 * 60 * 1000) {
+            return;
+        }
+        let before = last.replace((now, bytes.clone())).map(|(_, b)| b);
+        let mut namer = NAMER.lock().unwrap_or_else(|e| e.into_inner());
+        if namer.is_none() {
+            let (send, receive) = std::sync::mpsc::channel::<SitesSeen>();
+            let started = std::thread::Builder::new().name("victory-alloc-sites".into()).spawn(move || {
+                let mut names = crate::timeline::report::Names::new();
+                for seen in receive {
+                    name_sites(&mut names, seen);
+                }
+            });
+            if started.is_ok() {
+                *namer = Some(send);
+            }
+        }
+        if let Some(namer) = namer.as_ref() {
+            let _ = namer.send((bytes, before, blocks));
+        }
+    }
+}
+
+/// Logs what [`log_sites`] saw, by name: stacks whose named frames are the
+/// same are one site.
+fn name_sites(names: &mut crate::timeline::report::Names, (bytes, before, blocks): SitesSeen) {
+    let mut by_name: HashMap<String, (i64, i64, i64)> = HashMap::new();
+    for i in (0..sites::SITES).filter(|&i| bytes[i] != 0 || before.as_ref().is_some_and(|b| b[i] != 0)) {
+        let name = if i == sites::SITES - 1 {
+            "(stacks that found no place)".to_owned()
+        } else {
+            names.site(&sites::stack(i))
+        };
+        let e = by_name.entry(name).or_default();
+        e.0 += bytes[i];
+        e.1 += blocks[i];
+        e.2 += before.as_ref().map_or(0, |b| b[i]);
+    }
+    let sites: Vec<(String, (i64, i64, i64))> = by_name.into_iter().collect();
+    let mb = |b: i64| b as f64 / (1 << 20) as f64;
+    let mut held: Vec<&(String, (i64, i64, i64))> = sites.iter().filter(|s| s.1.0 > 0).collect();
+    held.sort_unstable_by_key(|s| std::cmp::Reverse(s.1.0));
+    let most: Vec<String> = held
+        .iter()
+        .take(10)
+        .map(|(name, (now, n, _))| format!("{:.1} MB in {n} [{name}]", mb(*now)))
+        .collect();
+    tracing::info!(
+        "memory by site (VICTORY_ALLOC_SITES=1; blocks under 64 KiB sampled one in 64), the most alive: {}; \
+         blocks not followed for want of room: {}",
+        most.join("; "),
+        sites::MISSED.load(Relaxed)
+    );
+    if before.is_some() {
+        let mut grew: Vec<&(String, (i64, i64, i64))> = sites.iter().filter(|s| s.1.0 > s.1.2).collect();
+        grew.sort_unstable_by_key(|s| std::cmp::Reverse(s.1.0 - s.1.2));
+        let grew: Vec<String> = grew
+            .iter()
+            .take(10)
+            .map(|(name, (now, _, then))| format!("{:+.1} MB to {:.1} MB [{name}]", mb(now - then), mb(*now)))
+            .collect();
+        tracing::info!(
+            "memory by site, grown most since the last such line: {}",
+            if grew.is_empty() { "none".to_owned() } else { grew.join("; ") }
+        );
+    }
+}
 
 #[cfg(test)]
 mod command_tests {
@@ -803,6 +1088,12 @@ fn log_memory_map() {
     );
 }
 
+/// The memory lines and the memory map, now ([`crate::memory_now`]).
+pub(crate) fn memory_now() {
+    log_memory();
+    log_memory_map();
+}
+
 /// Logs where the memory is: the process and the PC, then what this crate
 /// holds by kind (alive now), then the host buffers made since the start.
 fn log_memory() {
@@ -936,9 +1227,11 @@ fn log_memory() {
         made[4],
         mb(made[5]),
     );
+    let (filled, changes) = crate::descriptor::shape_changes();
     tracing::info!(
-        "memory, placed textures: {} of them were asked for again with other filler words in their description          (one resource and host copy each since the filler left the key; VICTORY_PLACED_FILLER=1 keeps it)",
-        crate::resource::placed_filler_twins()
+        "memory, placed views: {filled} written with filler words set since the start (left out \
+         of their shapes and texture keys; VICTORY_PLACED_FILLER=1 keeps them); words that \
+         differed most between new shapes of one kind: {changes}"
     );
     // What the line above leaves open: what is alive of the buffers "made
     // so far", what the windows hold and what holds them, and what our own
@@ -1010,14 +1303,38 @@ fn log_memory() {
     // Round 3: whether windows hold the same memory more than once (they
     // can, once they are cut finer than 4 MiB), and how many host lists
     // the title made and never used.
+    let idle = crate::list::idle_lists();
     tracing::info!(
         "memory, windows: the {:.0} MB of windows lie over {:.0} MB of title memory (the rest is \
          memory that is in more than one window, and is copied once for each); host lists never \
-         reset since they were made: {}",
+         reset since they were made: {}; host lists idle now {}, let go for waiting too long since \
+         the start {} (VICTORY_LIST_IDLE_MS); exchanged for one that fits the recording since the          start {} (VICTORY_LIST_FIT), the most uses a recording took on them {}",
         mb(copies[3]),
         mb(crate::shadow::window_cover()),
         lists[3],
+        idle.0,
+        idle.1,
+        idle.2,
+        idle.3,
     );
+    log_growth([
+        private,
+        own[..4].iter().sum(),
+        views[5],
+        copies[1],
+        textures[1],
+        card[1],
+        card[3],
+        handles(),
+    ]);
+    static SITES_ASKED: std::sync::Once = std::sync::Once::new();
+    SITES_ASKED.call_once(|| {
+        if std::env::var_os("VICTORY_ALLOC_SITES").is_some_and(|v| v == "1") {
+            sites::ON.store(true, Relaxed);
+            tracing::info!("memory by site: following our blocks' call sites from now on (VICTORY_ALLOC_SITES=1)");
+        }
+    });
+    log_sites();
     if memory_categories() {
         let fields: &[(&str, u64)] = &[
             ("working set", working),
@@ -1053,6 +1370,60 @@ fn log_memory() {
             category_text(fields)
         );
     }
+}
+
+/// How long [`log_growth`] looks back.
+const GROWTH_MS: u64 = 10 * 60 * 1000;
+
+/// Logs, once the memory lines go back [`GROWTH_MS`], how much a minute
+/// over that time each of `now` grew: private bytes, our own allocations,
+/// shapes of placed views, host copies of title memory, host textures, the
+/// card's and the shared memory in use as the system counts them, and the
+/// process's handles (events, threads, files: a handle leak shows nowhere
+/// else). Standing still nothing of it should grow; what does is a leak
+/// (the shapes' 250 a second were found by hand in run
+/// 2026-11-27_12-29-00).
+fn log_growth(now: [u64; 8]) {
+    static SAMPLES: Mutex<std::collections::VecDeque<(u64, [u64; 8])>> =
+        Mutex::new(std::collections::VecDeque::new());
+    let at = now_us() / 1000;
+    let mut samples = SAMPLES.lock().unwrap_or_else(|e| e.into_inner());
+    samples.push_back((at, now));
+    // Keep the newest sample that is at least GROWTH_MS old in front.
+    while samples.len() > 1 && at.saturating_sub(samples[1].0) >= GROWTH_MS {
+        samples.pop_front();
+    }
+    let (then, before) = samples[0];
+    let minutes = at.saturating_sub(then) as f64 / 60_000.0;
+    if at.saturating_sub(then) < GROWTH_MS {
+        return;
+    }
+    let rate = |k: usize| (now[k] as f64 - before[k] as f64) / minutes;
+    let mb = |k: usize| rate(k) / (1 << 20) as f64;
+    tracing::info!(
+        "memory growth a minute over the last {minutes:.1} minutes: private {:+.1} MB, our own \
+         allocations {:+.1} MB, shapes of placed views {:+.0}, host copies of title memory \
+         {:+.1} MB, host textures {:+.1} MB, the card in use {:+.1} MB, shared with the card \
+         {:+.1} MB, handles {:+.1} ({} now)",
+        mb(0),
+        mb(1),
+        rate(2),
+        mb(3),
+        mb(4),
+        mb(5),
+        mb(6),
+        rate(7),
+        now[7],
+    );
+}
+
+/// The process's open handles.
+fn handles() -> u64 {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+    let mut n = 0u32;
+    // SAFETY: a plain query of our own process.
+    unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut n) };
+    u64::from(n)
 }
 
 /// Microseconds since the first call.

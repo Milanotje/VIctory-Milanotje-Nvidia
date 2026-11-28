@@ -59,8 +59,18 @@ impl Indirects {
     }
 
     pub(crate) fn clear(&mut self) {
-        self.ran.clear();
-        self.meshes.clear();
+        // Kept whole, each of some 2,070 lists held room for the most it ever
+        // ran (248 MB five minutes into run 2026-11-28_01-41-23, by
+        // `VICTORY_ALLOC_SITES`). Room for more than four times what it just
+        // ran goes back, down to twice that (no reallocation while a list
+        // runs about the same each time).
+        for ran in [&mut self.ran, &mut self.meshes] {
+            let used = ran.len();
+            ran.clear();
+            if ran.capacity() > 4 * used.max(64) {
+                ran.shrink_to(2 * used);
+            }
+        }
         if self.names.len() > 512 {
             self.names.clear();
         }
@@ -144,5 +154,27 @@ mod tests {
         let words = [0, 0x2549f40, 0x20, 0x11, 0x26f1, 0xffff_ffff];
         let slots = slots(&words, 1_245_184, 2);
         assert_eq!(slots, [(1, 0x2549f40 / 32), (1, 0x2549f40 / 32 + 1), (3, 0x11), (4, 0x26f1)]);
+    }
+
+    /// A list that once ran many keeps room for them only while it runs
+    /// about as many; afterwards the room goes back.
+    #[test]
+    fn room_after_a_busy_list_goes_back() {
+        let mut list = Indirects::default();
+        let run = |list: &mut Indirects, n: u32| {
+            for k in 0..n {
+                list.note(1, "p", 7, k, &[k]);
+            }
+            list.clear();
+        };
+        run(&mut list, 5000);
+        let busy = list.ran.capacity();
+        assert!(busy >= 5000);
+        run(&mut list, 4000);
+        assert_eq!(list.ran.capacity(), busy, "about as many: nothing given back");
+        run(&mut list, 10);
+        assert!(list.ran.capacity() < 256, "room for {} kept", list.ran.capacity());
+        run(&mut list, 3);
+        assert!(list.ran.capacity() < 256);
     }
 }

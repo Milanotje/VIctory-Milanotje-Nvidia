@@ -212,10 +212,10 @@ impl Detached {
     }
 }
 
-/// A host list that has run and waits to be used again, and the bytes of
-/// upload memory it keeps.
+/// A host list that has run and waits to be used again, the bytes of
+/// upload memory it keeps, and since when it waits ([`crate::host::coarse_ms`]).
 #[cfg(windows)]
-struct Idle(crate::host::HostList, u64);
+struct Idle(crate::host::HostList, u64, u64);
 
 // SAFETY: D3D12 objects are free-threaded, and an idle list is touched by
 // nobody until it is taken out again.
@@ -250,20 +250,130 @@ fn pools() -> bool {
 }
 
 /// A host list open for recording: one that has run, as a title's list is
-/// after its reset, or a new one.
+/// after its reset, or a new one. `want`: the uses of the recording it is
+/// for, if known ([`fit_on`]: the idle list whose room fits it best).
 #[cfg(windows)]
-fn fresh_list() -> Option<crate::host::HostList> {
+fn fresh_list(want: Option<u32>) -> Option<crate::host::HostList> {
     let idle = {
         let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
-        let taken = idle.0.pop();
-        if let Some(Idle(_, bytes)) = &taken {
+        let at = match want.filter(|_| fit_on()) {
+            Some(want) => best_fit(idle.0.iter().map(|i| i.0.list.room()), want),
+            None => idle.0.len().checked_sub(1),
+        };
+        // (`remove`, not `swap_remove`: the oldest stay at the bottom for
+        // [`stale`].)
+        let taken = at.map(|at| idle.0.remove(at));
+        if let Some(Idle(_, bytes, _)) = &taken {
             idle.1 -= bytes;
         }
         taken
     };
     match idle {
-        Some(Idle(list, _)) => Some(list),
+        Some(Idle(list, _, _)) => Some(list),
         None => crate::host::host().and_then(|h| h.new_list().ok()),
+    }
+}
+
+/// Whether host lists are fitted to recordings (`VICTORY_LIST_FIT=1`; off by
+/// default: the idle list put back last is taken, as before).
+///
+/// An allocator keeps room for the most its list ever recorded (measured on
+/// the RTX 3070: a list on an allocator of its own 841 KB before any
+/// recording, and every allocator as big as its busiest recording after).
+/// Taken last-in first-out, every idle list in turn records one of the
+/// title's big lists, and in time each has that room: 67 blocks of 64 MB and
+/// 110 of 32 MB of write-combined memory none of ours made (9.4 GB
+/// committed, run 45, `memory map`). Fitted, a big recording takes a list
+/// that has the room already and a small one a small list: the room grows
+/// only where no idle list has enough, and lists with more room than any
+/// recording asks for wait at the bottom until they go ([`idle_ms`]).
+#[cfg(windows)]
+fn fit_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_LIST_FIT").is_some_and(|v| v == "1"))
+}
+
+/// How well a list with room for `room` uses fits a recording of `want`:
+/// lower is better. Any list that holds it fits better than one that must
+/// grow; of those that hold it, the smallest; of those that must grow, the
+/// largest.
+fn fit_cost(room: u32, want: u32) -> (bool, u32) {
+    if room >= want { (false, room - want) } else { (true, want - room) }
+}
+
+/// The place of the best fit for `want` among lists of `rooms`.
+fn best_fit(rooms: impl Iterator<Item = u32>, want: u32) -> Option<usize> {
+    rooms.enumerate().min_by_key(|&(_, room)| fit_cost(room, want)).map(|(i, _)| i)
+}
+
+/// Whether a list with room for `room` is fit enough for a recording of
+/// `want` uses to be kept: it holds it, and not with more than twice what
+/// it asks (and 256 uses more, for small ones).
+fn fits(room: u32, want: u32) -> bool {
+    room >= want && room <= want.saturating_mul(2).saturating_add(256)
+}
+
+/// Since the start: host lists exchanged for a better fit ([`fit`]).
+#[cfg(windows)]
+static FITTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A list of ours with the closed host list `slot` is about to record about
+/// `want` uses ([`thin`]): if its host list does not fit ([`fits`]) and an
+/// idle one fits better, the two change places.
+#[cfg(windows)]
+pub(super) fn fit(slot: &mut Option<crate::host::HostList>, want: u32) {
+    if !fit_on() || !pools() {
+        return;
+    }
+    let Some(have) = slot.as_ref().map(|h| h.list.room()) else {
+        return;
+    };
+    if fits(have, want) {
+        return;
+    }
+    let taken = {
+        let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(at) = best_fit(idle.0.iter().map(|i| i.0.list.room()), want) else {
+            return;
+        };
+        if fit_cost(idle.0[at].0.list.room(), want) >= fit_cost(have, want) {
+            return;
+        }
+        let Idle(host, bytes, _) = idle.0.remove(at);
+        idle.1 -= bytes;
+        host
+    };
+    // As the list's own was: left for the recording's reset.
+    taken.leave_open();
+    let Some(old) = slot.replace(taken) else {
+        return;
+    };
+    FITTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // It has not run since it was last reset: opened again, it waits.
+    old.reset();
+    park(old);
+}
+
+/// Puts `host`, reset, among the idle lists (if there is room), and lets go of
+/// those that waited too long.
+#[cfg(windows)]
+fn park(host: crate::host::HostList) {
+    let bytes = host.scratch_kept();
+    let now = crate::host::coarse_ms();
+    let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+    if idle.0.len() < IDLE_MOST.0 && idle.1 + bytes <= IDLE_MOST.1 {
+        idle.0.push(Idle(host, bytes, now));
+        idle.1 += bytes;
+    }
+    // Lists are taken from the top: those at the bottom that waited
+    // longer than [`idle_ms`] are more than the title asks for, and go.
+    let stale = stale(idle.0.iter().map(|i| i.2), now, idle_ms(), IDLE_FLOOR);
+    if stale > 0 {
+        let gone: Vec<Idle> = idle.0.drain(..stale).collect();
+        idle.1 -= gone.iter().map(|i| i.1).sum::<u64>();
+        drop(idle);
+        IDLE_TRIMMED.fetch_add(stale as u64, std::sync::atomic::Ordering::Relaxed);
+        drop(gone);
     }
 }
 
@@ -286,13 +396,52 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
         // As the title's reset does: what the list kept for its commands
         // goes, its allocators stay.
         host.reset();
-        let bytes = host.scratch_kept();
-        let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
-        if idle.0.len() < IDLE_MOST.0 && idle.1 + bytes <= IDLE_MOST.1 {
-            idle.0.push(Idle(host, bytes));
-            idle.1 += bytes;
-        }
+        park(host);
     }
+}
+
+/// Idle host lists kept however long they wait.
+#[cfg(windows)]
+const IDLE_FLOOR: usize = 32;
+
+/// Idle host lists let go since the start for waiting too long.
+#[cfg(windows)]
+static IDLE_TRIMMED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How long an idle host list may wait before it goes
+/// (`VICTORY_LIST_IDLE_MS`, 10,000 unless set; 0: kept, as before). Each
+/// keeps two allocators with the room of the most it ever recorded and a
+/// list open on each (841 KB for an open list on its own allocator on an
+/// RTX 3070, before any recording); up to 512 of them waited, and the
+/// lists' allocators were the largest part of the private memory (9 GB of
+/// 40-46 on maren-halv/VIctory-Fast's 7900 XTX; 7 GB grew while lists were
+/// made in runs 43 to 45 here).
+#[cfg(windows)]
+fn idle_ms() -> u64 {
+    static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| std::env::var("VICTORY_LIST_IDLE_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(10_000))
+}
+
+/// How many of the oldest idle lists (`since`, bottom first) go at `now`:
+/// those that waited `keep_ms` or longer, leaving at least `floor`
+/// (`keep_ms` 0: none).
+fn stale(since: impl ExactSizeIterator<Item = u64>, now: u64, keep_ms: u64, floor: usize) -> usize {
+    if keep_ms == 0 {
+        return 0;
+    }
+    let most = since.len().saturating_sub(floor);
+    since.take(most).take_while(|&at| now.saturating_sub(at) >= keep_ms).count()
+}
+
+/// For the memory line: host lists idle now, let go since the start for
+/// waiting too long, exchanged for a better fit since the start ([`fit`]),
+/// and the most uses any idle one recorded.
+#[cfg(all(windows, feature = "diagnostics"))]
+pub(crate) fn idle_lists() -> (usize, u64, u64, u32) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+    let most = idle.0.iter().map(|i| i.0.list.room()).max().unwrap_or(0);
+    (idle.0.len(), IDLE_TRIMMED.load(Relaxed), FITTED.load(Relaxed), most)
 }
 
 /// A wait for a memory value recorded into list `this`, with waits cut
@@ -327,7 +476,7 @@ fn cut(this: This, wait: ValueWait) {
         list.gate.push(wait);
         return;
     }
-    let Some(fresh) = fresh_list() else {
+    let Some(fresh) = fresh_list(None) else {
         // shortcut: without a new host list the wait stands before the part
         // it was recorded in.
         static ONCE: std::sync::Once = std::sync::Once::new();
@@ -404,18 +553,21 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
             }
             continue;
         }
-        let Some(fresh) = fresh_list() else {
-            continue;
-        };
-        // A new host list is open; the title's next call on its list is a
-        // reset, which wants it closed.
-        fresh.close();
         // SAFETY: one of our lists, closed and submitted: nothing records
         // into it until the title resets it.
         let list = unsafe { &mut *this.cast_mut().cast::<List>() };
+        // (Its next recording is likely the size of this one.)
+        let Some(fresh) = fresh_list(list.host.as_ref().map(|h| h.list.uses())) else {
+            continue;
+        };
+        // A new host list is open; the title's next call on its list is a
+        // reset, which finds it so (or wants it closed).
+        fresh.leave_open();
         let Some(host) = list.host.replace(fresh) else {
             continue;
         };
+        // (Submitted again without a reset: it runs closed, empty.)
+        host.close_if_left_open();
         let earlier = std::mem::take(&mut list.earlier);
         let gate = std::mem::take(&mut list.gate);
         let uploads = std::mem::take(&mut *list.uploads.lock().unwrap_or_else(|e| e.into_inner()));
@@ -476,19 +628,23 @@ pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
             order.push(i);
             continue;
         }
-        let Some(fresh) = fresh_list() else {
+        let list = this.cast_mut().cast::<List>();
+        // SAFETY: as below; only read.
+        let want = unsafe { (*list).host.as_ref().map(|h| h.list.uses()) };
+        let Some(fresh) = fresh_list(want) else {
             continue;
         };
         // A new host list is open; the title's next call on its list is a
-        // reset, which wants it closed.
-        fresh.close();
-        let list = this.cast_mut().cast::<List>();
+        // reset, which finds it so (or wants it closed).
+        fresh.leave_open();
         // SAFETY: one of our lists, closed and submitted: nothing records
         // into it until the title resets it.
         let (host, uploads, state) = unsafe {
             let Some(host) = (*list).host.replace(fresh) else {
                 continue;
             };
+            // (Submitted again without a reset: it runs closed, empty.)
+            host.close_if_left_open();
             let uploads =
                 std::mem::take(&mut *(*list).uploads.lock().unwrap_or_else(|e| e.into_inner()));
             let state =
@@ -2220,7 +2376,7 @@ fn value_written(this: This, address: u64, value: u64) {
         let Some(current) = list.host.as_ref() else {
             return;
         };
-        let Some(fresh) = fresh_list() else {
+        let Some(fresh) = fresh_list(None) else {
             return;
         };
         current.close();
@@ -2384,6 +2540,33 @@ static NEWER_THIN_FUNCTIONS: Table<160> = Table(thin::table(true));
 mod tests {
     use super::*;
     use crate::object::slot;
+
+    /// The idle lists that waited long enough go from the bottom (the
+    /// oldest), but never the newest `floor`; 0 keeps them all.
+    #[test]
+    fn idle_lists_go_by_age_from_the_bottom() {
+        let since = [0u64, 1_000, 5_000, 9_000, 9_500];
+        assert_eq!(stale(since.iter().copied(), 12_000, 10_000, 0), 2, "waited 12 and 11 s");
+        assert_eq!(stale(since.iter().copied(), 12_000, 10_000, 4), 1, "four stay");
+        assert_eq!(stale(since.iter().copied(), 12_000, 0, 0), 0, "0: kept");
+        assert_eq!(stale(since.iter().copied(), 5_000, 10_000, 0), 0, "none waited long enough");
+        // A younger one under an older one stops the count (taken from the top only).
+        assert_eq!(stale([0u64, 11_000, 0].into_iter(), 12_000, 10_000, 0), 1);
+    }
+
+    /// A recording takes the smallest idle list that holds it; with none
+    /// that does, the largest (it grows least); a list that holds it with
+    /// not much to spare is kept.
+    #[test]
+    fn lists_are_fitted_to_recordings() {
+        let rooms = [5_000u32, 300, 40_000, 1_200, 900];
+        assert_eq!(best_fit(rooms.iter().copied(), 1_000), Some(3), "1,200 holds 1,000 best");
+        assert_eq!(best_fit(rooms.iter().copied(), 100), Some(1), "300");
+        assert_eq!(best_fit(rooms.iter().copied(), 90_000), Some(2), "none holds it: the largest");
+        assert_eq!(best_fit(std::iter::empty(), 10), None);
+        assert!(fits(1_200, 1_000) && fits(200, 0) && !fits(300, 0) && !fits(40_000, 1_000) && !fits(900, 1_000));
+        assert!(fit_cost(900, 1_000) > fit_cost(40_000, 1_000), "growing is worse than room to spare");
+    }
 
     #[test]
     fn every_inline_command_falls_back_to_the_table() {

@@ -298,6 +298,7 @@ pub fn run(
 fn diagnostics(image: &victory_loader::LoadedImage, cfg: &victory_core::Config) {
     victory_loader::dump_stacks_on_schedule();
     victory_loader::profile_on_schedule(victory_hle::frame_phase);
+    asks();
     victory_hle::modules::audio::capture::start();
     watch(image.base(), image.info().size_of_image as usize);
     timers(image.base(), image.info().size_of_image as usize);
@@ -319,6 +320,87 @@ fn diagnostics(image: &victory_loader::LoadedImage, cfg: &victory_core::Config) 
             })
             .collect(),
     );
+}
+
+/// What can be asked for while the title runs ([`asks`]).
+#[cfg(all(windows, feature = "diagnostics"))]
+#[derive(Debug, PartialEq)]
+enum Ask {
+    /// The memory lines and the memory map.
+    Memory,
+    /// Every thread's stack, to the standard error (`stdout.log` in a run).
+    Stacks,
+    /// A sampling profile of so many seconds, into the folder.
+    Profile(f64),
+}
+
+/// What a file of that name, with that text, asks for.
+#[cfg(all(windows, feature = "diagnostics"))]
+fn ask_of(name: &str, text: &str) -> Option<Ask> {
+    match name {
+        "memory" => Some(Ask::Memory),
+        "stacks" => Some(Ask::Stacks),
+        "profile" => Some(Ask::Profile(text.trim().parse().unwrap_or(10.0))),
+        _ => None,
+    }
+}
+
+/// Debugging aid: `VICTORY_ASK_DIR=<folder>` (`scripts\play-logged.ps1` sets
+/// `<run>\ask`, `scripts\ask.ps1` writes there): a file put in the folder
+/// while the title runs is taken and done, and the log says so (`asked:`).
+/// `memory`: the memory lines and map now; `stacks`: every thread's stack;
+/// `profile` (its text: seconds, 10 unless given): the busiest threads
+/// sampled every 2 ms into `profile-<n>.txt` there. Looked at twice a second.
+#[cfg(all(windows, feature = "diagnostics"))]
+fn asks() {
+    let Some(dir) = std::env::var_os("VICTORY_ASK_DIR").map(std::path::PathBuf::from) else {
+        return;
+    };
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        tracing::warn!(error = %e, dir = %dir.display(), "no folder for what is asked while the title runs");
+        return;
+    }
+    tracing::info!(dir = %dir.display(), "asks are taken from this folder: memory, stacks, profile (VICTORY_ASK_DIR)");
+    let spawned = std::thread::Builder::new().name("victory-asks".into()).spawn(move || {
+        let mut profiles = 0u32;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                // A name with a dot is not an ask: our own output
+                // (`profile-1.txt`), or one still being written (`.part`).
+                if !path.is_file() || name.contains('.') {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                if std::fs::remove_file(&path).is_err() {
+                    continue;
+                }
+                match ask_of(&name, &text) {
+                    Some(Ask::Memory) => {
+                        tracing::info!("asked: memory, the lines below");
+                        victory_hle::memory_now();
+                    }
+                    Some(Ask::Stacks) => {
+                        tracing::info!("asked: stacks, in the standard error");
+                        victory_loader::dump_stacks();
+                    }
+                    Some(Ask::Profile(seconds)) => {
+                        profiles += 1;
+                        let file = dir.join(format!("profile-{profiles}.txt"));
+                        tracing::info!(seconds, file = %file.display(), "asked: a profile");
+                        victory_loader::profile_now(seconds, file.to_string_lossy().into_owned(), victory_hle::frame_phase);
+                    }
+                    None => tracing::warn!(name, "asked: not known (memory, stacks, profile)"),
+                }
+            }
+        }
+    });
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "no thread for what is asked while the title runs");
+    }
 }
 
 /// Debugging aid: `VICTORY_WATCH=<rva>,...` (hex) logs the u32 at each
@@ -605,6 +687,18 @@ mod absent_tests {
 #[cfg(all(test, windows))]
 mod tests {
     use std::sync::{Arc, Mutex};
+
+    /// A file's name says what is asked; a profile's text its seconds.
+    #[cfg(feature = "diagnostics")]
+    #[test]
+    fn asks_are_read_from_file_names() {
+        use super::{Ask, ask_of};
+        assert_eq!(ask_of("memory", ""), Some(Ask::Memory));
+        assert_eq!(ask_of("stacks", "anything"), Some(Ask::Stacks));
+        assert_eq!(ask_of("profile", " 25\r\n"), Some(Ask::Profile(25.0)));
+        assert_eq!(ask_of("profile", ""), Some(Ask::Profile(10.0)));
+        assert_eq!(ask_of("capture-next", ""), None);
+    }
 
     #[test]
     fn loader_lock_is_reentrant_and_exclusive() {

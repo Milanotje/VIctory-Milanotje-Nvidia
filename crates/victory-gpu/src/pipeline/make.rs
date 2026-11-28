@@ -99,6 +99,48 @@ impl Pending {
     }
 }
 
+/// Host pipelines alive, by key ([`shared`]).
+static ALIVE: Mutex<Option<std::collections::HashMap<String, std::sync::Weak<Pending>>>> = Mutex::new(None);
+
+/// Since the start: the title's pipelines, and of them those that got a host
+/// pipeline there was already ([`shared`]).
+static SHARED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// Whether a title pipeline with the shaders and state of one alive gets that
+/// one's host pipeline (`VICTORY_PIPELINE_SHARE=0`: a host pipeline of its
+/// own, as before). Every creation made a host pipeline object of its own:
+/// the driver's compiled code and state each, and a load from the library or
+/// a compile, for what the key (the shaders' hashes and the host state,
+/// [`Pending::new`]) says is the same pipeline. The log line `host pipelines
+/// all made` counts how many were shared.
+fn share_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PIPELINE_SHARE").is_none_or(|v| v != "0"))
+}
+
+/// The host pipeline of a title pipeline of `shaders` and `graphics`: one
+/// alive with the same key ([`share_on`]), or a new one; and whether it is new.
+pub(crate) fn shared(shaders: Vec<Arc<Shader>>, graphics: Option<Box<GraphicsState>>) -> (Arc<Pending>, bool) {
+    let new = Pending::new(shaders, graphics);
+    SHARED[0].fetch_add(1, Ordering::Relaxed);
+    if !share_on() {
+        return (Arc::new(new), true);
+    }
+    let mut alive = ALIVE.lock().unwrap_or_else(|e| e.into_inner());
+    let alive = alive.get_or_insert_with(Default::default);
+    if let Some(there) = alive.get(&new.key).and_then(std::sync::Weak::upgrade) {
+        SHARED[1].fetch_add(1, Ordering::Relaxed);
+        return (there, false);
+    }
+    let made = Arc::new(new);
+    alive.insert(made.key.clone(), Arc::downgrade(&made));
+    // (Those the title let go of leave their key behind: swept now and then.)
+    if alive.len().is_power_of_two() && alive.len() >= 1024 {
+        alive.retain(|_, p| p.strong_count() > 0);
+    }
+    (made, true)
+}
+
 /// Pipelines not made for being on the list of those the driver's compiler
 /// crashes on.
 static SKIPPED_BAD: AtomicU64 = AtomicU64::new(0);
@@ -735,6 +777,8 @@ fn drained() {
             made = MADE.load(Ordering::Relaxed),
             loaded = LOADED.load(Ordering::Relaxed),
             started_early = EARLY.load(Ordering::Relaxed),
+            title_pipelines = SHARED[0].load(Ordering::Relaxed),
+            shared = SHARED[1].load(Ordering::Relaxed),
             "host pipelines all made"
         );
     }
@@ -744,6 +788,20 @@ fn drained() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A title pipeline the same as one alive shares its host pipeline; once
+    /// that one is let go, the next is a new one.
+    #[test]
+    fn the_same_pipeline_alive_is_shared() {
+        let (first, new) = shared(Vec::new(), None);
+        assert!(new);
+        let (second, new) = shared(Vec::new(), None);
+        assert!(!new && Arc::ptr_eq(&first, &second), "the same key: one host pipeline");
+        drop((first, second));
+        let (third, new) = shared(Vec::new(), None);
+        assert!(new, "the first was let go");
+        drop(third);
+    }
 
     #[test]
     fn worker_count_follows_the_processors_and_the_switch() {

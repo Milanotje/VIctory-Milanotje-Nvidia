@@ -435,7 +435,31 @@ fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
     let res = resource::track(&p, &native.layout, native.stage, st.as_ref().ok())?;
     let io = io::raise(&p, &native)?;
     let st = st?;
-    emit(&c, &native, &p, &st, &io, &res)
+    let result = emit(&c, &native, &p, &st, &io, &res);
+    say_lane_refusal(&native, &p, &result);
+    result
+}
+
+/// Diagnostics: a compute program refused where not every lane runs says
+/// which instruction, its group and its wave on the standard error
+/// (kelvaroq `0047`): a mask read as a number and a branch on a mask's
+/// condition are two other cases.
+fn say_lane_refusal(native: &NativeProgram, p: &ir::Program, result: &Result<HostShader, ShaderError>) {
+    #[cfg(feature = "diagnostics")]
+    if let Err(ShaderError::Unsupported { offset, what }) = result
+        && what.contains("where not every lane runs")
+        && let crate::native::StageIo::Cs(cs) = &native.io
+        && let Some(inst) = p.blocks.iter().flat_map(|b| &b.insts).find(|i| i.machine.offset == *offset)
+    {
+        eprintln!(
+            "compute wave operation at {offset:#x}: {}, group {:?}, wave64 {}, {what}",
+            inst.name(),
+            cs.threads,
+            native.wave64
+        );
+    }
+    #[cfg(not(feature = "diagnostics"))]
+    let _ = (native, p, result);
 }
 
 /// [`emit`] with the same second tries as [`translate`] (first halves of
@@ -449,7 +473,7 @@ pub fn emit_with_retries(
     io: &io::Io,
     res: &resource::Resources,
 ) -> Result<HostShader, ShaderError> {
-    match emit(c, native, p, st, io, res) {
+    let result = match emit(c, native, p, st, io, res) {
         Err(ShaderError::Unsupported { what, .. }) if what == lower::FIRST_HALF => {
             lower::with_first_half_pairs(|| emit(c, native, p, st, io, res))
         }
@@ -457,7 +481,9 @@ pub fn emit_with_retries(
             lower::with_mask_ops_on_numbers(|| emit(c, native, p, st, io, res))
         }
         other => other,
-    }
+    };
+    say_lane_refusal(native, p, &result);
+    result
 }
 
 /// Emits a program whose earlier stages already ran.
