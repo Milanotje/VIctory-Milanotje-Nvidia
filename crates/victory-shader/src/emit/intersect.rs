@@ -10,16 +10,17 @@
 //!
 //! The title's nodes are in title memory, named by address: they are read
 //! through the host's copies of title memory ([`Lower::memory`]), one look
-//! in its directory per node (two for a 128-byte box node).
+//! in its directory per node (a second one only for a 128-byte box node
+//! that ends a 64 KiB page, [`Lower::bvh_second_words`]).
 //!
 //! Shape of the code, under the instruction's lane guard:
 //!
 //! ```text
 //! kind = pointer & 7
 //! box (4, 5):  4 child pointers; 24 box floats (kind 5) or 24 halves widened (kind 4);
-//!              four slab tests; the sorting network
+//!              four slab tests, planes by the direction's sign; GPURT's sorting network
 //! triangle (0-3): the id dword, three vertices at the bytes it names; the watertight test
-//! other (6, 7): a triangle miss
+//! other (6, 7): all ones (-1, as the hardware returns)
 //! ```
 //!
 //! Each lane reads only the dwords its node's kind needs: 28 for a 32-bit
@@ -164,7 +165,7 @@ impl<'a> Lower<'a> {
                 // One look for the node's copy, before the branches: a
                 // node is 64 bytes on 64, so its first half lies in one
                 // 64 KiB page whatever its kind.
-                let (handle, byte, mapped) = self.bvh_memory(low, high, guard);
+                let (handle, byte, mapped) = self.bvh_memory(low, high, guard, true);
                 NodeAt::Memory {
                     handle,
                     byte,
@@ -199,9 +200,11 @@ impl<'a> Lower<'a> {
         let triangle_end = self.cur;
         self.s.m.terminate(triangle_end, Term::Br(join));
         self.cur = join;
-        // Kinds 6 and 7 (an instance, a procedural primitive): not known
-        // what the console returns; the title's programs do not read it.
-        let other = bvh::MISS.map(|f| self.s.m.i32(f.to_bits()));
+        // Kinds 6 and 7 (an instance, a procedural primitive): the hardware
+        // returns 0xFFFFFFFF in all four dwords (GPURT `IntersectCommon.hlsl`:
+        // "User defined node. HW returns -1"); a traversal tells such a node
+        // by that answer and handles it itself.
+        let other = [u32::MAX; 4].map(|v| self.s.m.i32(v));
         let i32t = self.s.t.i32;
         let mut results = Vec::with_capacity(4);
         for k in 0..4 {
@@ -227,7 +230,10 @@ impl<'a> Lower<'a> {
     /// host copy holding the address and the byte in that view
     /// ([`Lower::memory`]: a page the host has no copy of reads zeros and
     /// is left for the host to fetch, for lanes that run).
-    fn bvh_memory(&mut self, low: V, high: V, guard: Option<V>) -> (V, V, V) {
+    /// `top`: the code is in no branch of the instruction's own, so the loads
+    /// that come after it may take the node's page from this look
+    /// ([`Lower::memory_near`]).
+    fn bvh_memory(&mut self, low: V, high: V, guard: Option<V>, top: bool) -> (V, V, V) {
         #[cfg(test)]
         if let Some((slot, base)) = TEST_MEMORY.get() {
             // The buffer at heap slot `slot` holds the bytes from title
@@ -246,31 +252,87 @@ impl<'a> Lower<'a> {
             let at = self.s.m.select(c, inside, at, outside);
             return (handle, at, inside);
         }
-        let (handle, byte) = self.memory(low, high, guard, false);
+        let (handle, byte) = if top {
+            self.memory_near(low, high, (low, high), guard)
+        } else {
+            self.memory(low, high, guard, false)
+        };
         let mapped = self.page_there.expect("memory says");
         (handle, byte, mapped)
     }
 
-    /// The second 64 bytes of a 128-byte node: in a page, and in a copy, of
-    /// their own maybe. Goes on in another block.
-    fn bvh_second_half(&mut self, at: NodeAt) -> NodeAt {
+    /// The 12 dwords of the second 64 bytes of a 128-byte node, and for a
+    /// node in title memory whether those bytes have a copy. Goes on in
+    /// another block.
+    ///
+    /// In title memory the second half lies in the first half's 64 KiB page
+    /// unless the node begins in the page's last 64 bytes: the same directory
+    /// entry, so the same copy, 64 bytes on, and a page that is not there was
+    /// noted by the first half's look. Only a node that ends a page is looked
+    /// up again (one node in 1,024, in a branch of its own): every other box
+    /// node of 128 bytes cost a second look in the directory, a second fault
+    /// test and a second view picked by index, with every step of every ray.
+    fn bvh_second_words(&mut self, at: NodeAt) -> (Vec<V>, Option<V>) {
         match at {
             NodeAt::Buffer { handle, byte } => {
                 let size = self.s.m.i32(64);
                 let byte = self.s.m.bin(self.cur, Bin::Add, byte, size);
-                NodeAt::Buffer { handle, byte }
+                (self.bvh_node_words(NodeAt::Buffer { handle, byte }, None, 0, 12), None)
             }
-            NodeAt::Memory { low, high, .. } => {
+            NodeAt::Memory { low, high, .. } if !crate::emit::memory_near() => {
+                // (As it was: `VICTORY_MEMORY_NEAR=0`.)
                 let (low, high) = self.address_plus(low, high, 64);
+                let (handle, byte, mapped) = self.bvh_memory(low, high, None, false);
+                let second = NodeAt::Memory { handle, byte, low, high, mapped };
+                (self.bvh_node_words(second, None, 0, 12), Some(mapped))
+            }
+            NodeAt::Memory { handle, byte, low, high, mapped } => {
+                let head = self.cur;
+                let (in_page, last_whole, size) = (self.s.m.i32(0xFFFF), self.s.m.i32(0xFF80), self.s.m.i32(64));
+                let within = self.s.m.bin(head, Bin::And, low, in_page);
+                // The second half ends at `within` + 127: inside the page up
+                // to 0xFF80, whether the address is on 64 bytes (a node's
+                // always is, [`Lower::bvh_address`]) or not.
+                let leaves = self.s.m.cmp(head, pred::IUGT, within, last_whole);
+                let (far, near, join) = (self.s.m.new_block(), self.s.m.new_block(), self.s.m.new_block());
+                self.s.m.terminate(head, Term::CondBr(leaves, far, near));
+                // The same page: the same copy, 64 bytes on.
+                self.cur = near;
+                let near_byte = self.s.m.bin(near, Bin::Add, byte, size);
+                let near_at = NodeAt::Memory { handle, byte: near_byte, low, high, mapped };
+                let near_words = self.bvh_node_words(near_at, None, 0, 12);
+                let near_end = self.cur;
+                self.s.m.terminate(near_end, Term::Br(join));
+                // The next page: a place, and a copy, of its own maybe.
+                self.cur = far;
+                let (far_low, far_high) = self.address_plus(low, high, 64);
                 // Every lane in this block runs the instruction.
-                let (handle, byte, mapped) = self.bvh_memory(low, high, None);
-                NodeAt::Memory {
-                    handle,
-                    byte,
-                    low,
-                    high,
-                    mapped,
-                }
+                let (far_handle, far_byte, far_mapped) = self.bvh_memory(far_low, far_high, None, false);
+                let far_at = NodeAt::Memory {
+                    handle: far_handle,
+                    byte: far_byte,
+                    low: far_low,
+                    high: far_high,
+                    mapped: far_mapped,
+                };
+                let far_words = self.bvh_node_words(far_at, None, 0, 12);
+                let far_end = self.cur;
+                self.s.m.terminate(far_end, Term::Br(join));
+                self.cur = join;
+                let i32t = self.s.t.i32;
+                let words = near_words
+                    .iter()
+                    .zip(&far_words)
+                    .map(|(&n, &f)| {
+                        let phi = self.s.m.phi(join, i32t);
+                        self.s.m.set_phi(phi, vec![(n, near_end), (f, far_end)]);
+                        phi
+                    })
+                    .collect();
+                let i1t = self.s.m.type_of(mapped);
+                let there = self.s.m.phi(join, i1t);
+                self.s.m.set_phi(there, vec![(mapped, near_end), (far_mapped, far_end)]);
+                (words, Some(there))
             }
         }
     }
@@ -346,8 +408,8 @@ impl<'a> Lower<'a> {
         self.cur = wide_block;
         let k16 = self.s.m.i32(16);
         let mut words = self.bvh_node_words(at, None, 16, 12);
-        let second = self.bvh_second_half(at);
-        words.extend(self.bvh_node_words(second, None, 0, 12));
+        let (second, second_there) = self.bvh_second_words(at);
+        words.extend(second);
         let floats: Vec<V> = words.iter().map(|&w| self.as_float(w)).collect();
         // (The look for the second half goes on in another block.)
         let wide_block = self.cur;
@@ -378,8 +440,8 @@ impl<'a> Lower<'a> {
         // A page that is not there reads zeros, which are a child and a box:
         // no child of it is hit. (The last two boxes of a 128-byte node are in
         // its second half.)
-        let there = match (at, second) {
-            (NodeAt::Memory { mapped: first, .. }, NodeAt::Memory { mapped: last, .. }) => {
+        let there = match (at, second_there) {
+            (NodeAt::Memory { mapped: first, .. }, Some(last)) => {
                 let i1t = self.s.m.type_of(first);
                 let mapped = self.s.m.phi(join, i1t);
                 self.s
@@ -423,21 +485,26 @@ impl<'a> Lower<'a> {
                 let low = self.s.m.bin(c, Bin::Mul, low, inverse[a]);
                 let high = self.s.m.bin(c, Bin::Sub, bx[3 + a], ray.origin[a]);
                 let high = self.s.m.bin(c, Bin::Mul, high, inverse[a]);
-                near[a] = self.binary(36, low, high);
-                far[a] = self.binary(35, low, high);
+                // The planes by the direction's sign ([`bvh::boxes`]).
+                let ahead = self.s.m.cmp(c, pred::OGE, inverse[a], fzero);
+                near[a] = self.s.m.select(c, ahead, low, high);
+                far[a] = self.s.m.select(c, ahead, high, low);
             }
             let enter = self.binary(35, near[0], near[1]);
             let enter = self.binary(35, enter, near[2]);
             let leave = self.binary(36, far[0], far[1]);
             let leave = self.binary(36, leave, far[2]);
             let from = self.binary(35, enter, fzero);
-            // Ordered compares: a NaN anywhere is a miss.
-            let through = self.s.m.cmp(c, pred::OGE, leave, from);
-            let before = self.s.m.cmp(c, pred::OLT, enter, ray.extent);
+            let to = self.binary(36, leave, ray.extent);
+            // Ordered compares: a NaN is a miss.
+            let through = self.s.m.cmp(c, pred::OLE, from, to);
+            let entered = self.s.m.cmp(c, pred::OEQ, enter, enter);
+            let left = self.s.m.cmp(c, pred::OEQ, leave, leave);
             let off = self.is_nan_f32(bx[0]);
             let on = self.s.m.bool(true);
             let on = self.s.m.bin(c, Bin::Xor, off, on);
-            let hit = self.s.m.bin(c, Bin::And, through, before);
+            let hit = self.s.m.bin(c, Bin::And, through, entered);
+            let hit = self.s.m.bin(c, Bin::And, hit, left);
             let hit = self.s.m.bin(c, Bin::And, hit, on);
             let child = self.s.m.cmp(c, pred::NE, children[n], none);
             let hit = self.s.m.bin(c, Bin::And, hit, child);
@@ -446,11 +513,16 @@ impl<'a> Lower<'a> {
                 None => hit,
             };
             ids[n] = self.s.m.select(c, hit, children[n], none);
-            distances[n] = self.s.m.select(c, hit, enter, infinity);
+            distances[n] = self.s.m.select(c, hit, from, infinity);
         }
         if sort {
-            for (a, b) in [(0, 1), (2, 3), (0, 2), (1, 3), (1, 2)] {
-                let swap = self.s.m.cmp(c, pred::OLT, distances[b], distances[a]);
+            // GPURT's network and swap rule ([`bvh::boxes`]).
+            for (a, b) in [(0, 2), (1, 3), (0, 1), (2, 3), (1, 2)] {
+                let closer = self.s.m.cmp(c, pred::OLT, distances[b], distances[a]);
+                let b_there = self.s.m.cmp(c, pred::NE, ids[b], none);
+                let a_none = self.s.m.cmp(c, pred::EQ, ids[a], none);
+                let swap = self.s.m.bin(c, Bin::And, closer, b_there);
+                let swap = self.s.m.bin(c, Bin::Or, swap, a_none);
                 let (da, db) = (distances[a], distances[b]);
                 distances[a] = self.s.m.select(c, swap, db, da);
                 distances[b] = self.s.m.select(c, swap, da, db);

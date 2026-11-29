@@ -1086,6 +1086,11 @@ fn log_memory_map() {
         groups.len(),
         biggest.join("; ")
     );
+    // Who reserved them (`VICTORY_BIG_ALLOCS=1`).
+    let allocations: Vec<(usize, usize, u64)> = by_allocation.iter().map(|(&base, &(k, bytes))| (base, k, bytes)).collect();
+    if let Some(line) = crate::bigalloc::named_groups(&allocations, &whole) {
+        tracing::info!("{line}");
+    }
 }
 
 /// The memory lines and the memory map, now ([`crate::memory_now`]).
@@ -1098,6 +1103,9 @@ pub(crate) fn memory_now() {
 /// holds by kind (alive now), then the host buffers made since the start.
 fn log_memory() {
     use std::sync::atomic::Ordering::Relaxed;
+    // Modules loaded since the last line have their reservations followed
+    // too (`VICTORY_BIG_ALLOCS=1`).
+    crate::bigalloc::patch();
     let mb = |v: u64| v as f64 / (1 << 20) as f64;
     let (working, private) = process_memory();
     let (free, left) = system_memory();

@@ -1,4 +1,4 @@
-# Handover: where the NVIDIA work stands (2026-11-29, night)
+# Handover: where the NVIDIA work stands (2026-11-29, day)
 
 For a new session (or a new person) picking up this fork. Read this first, then
 [PLAN-NVIDIA.md](PLAN-NVIDIA.md) sections 0 to 2 and the work package you are given. The user's goals, in
@@ -43,6 +43,13 @@ All of these are in the NVIDIA profile (`play-logged.ps1`). Next (plan C6 and 2.
 1 GiB blocks (4.1 GB; they come with the title's loading), the 86 blocks of 32 MB that appeared in run 67,
 windows without their double copies (759 MB); for the card T12 (`VICTORY_UP_QUEUE`, the preludes' uploads on a
 copy queue); foxhound's early depth test and write-combined switches as ports.
+
+**2026-11-29 (day), the research of RAM and ray tracing** (plan C6 and B10; built, tested, not run): the title's
+ray tracing with trustno1-coder's three fixes of the structures' sizes and pages (`dxr.rs`,
+`VICTORY_BVH_SIZE_ANSWER` on with the builder, `VICTORY_BVH_SIZE_COPY=1` by the launcher's `-RayTracing`,
+`memory.rs` `replaced`) and the node test as the GPU vendor's own emulation has it (translator 7); and
+`VICTORY_BIG_ALLOCS=1`, which names who reserves the big private blocks. Next: runs 68 (T26, RAM: whose are the
+blocks) and 69 (T27, ray tracing), plan section 2.1.
 
 ## Run 46 (T1) done (kept for the history)
 

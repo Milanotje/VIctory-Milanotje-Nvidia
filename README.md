@@ -91,11 +91,11 @@ What was found on this card, and what is done about it:
 | NVIDIA caps shader-visible view heaps at 1,000,000: no raw twins, so renderer patch 5 (`VICTORY_PORT_CBV`) does nothing here | open |
 | Waves of 32 lanes only: console programs written for 64 lanes run as two host waves. Three compute programs do not translate: all three are the title's own FidelityFX upscaler (`amd_fidelityfx_upscaler_xbox.dll`), a branch on a lane mask in a group of 64, so they matter only without DLSS | open (plan B4) |
 | 7 compute pipelines refused by the driver (`E_INVALIDARG`) | one fixed (run 30: a translator fault, after codec_d's `545f890`), more by the trustno1 merge and translator 6 (run 44); 1 open: `6b82bc7d`, the effect `vfx_triangleClip:CS_CollectTriangles_Meshlets`, whose shared memory is the host's whole 32 KiB (plan B17) |
-| The title's ray-tracing structure builder (52 programs of `XboxBvhBuilder.dll`) is off: every ray misses, and a stand-in lights rooms (`VICTORY_AMBIENT`) | every builder program translates and makes its pipeline on this card (checked offline); the launcher's `-RayTracing` turns it on: not run here yet (plan B10) |
+| The title's ray-tracing structure builder (52 programs of `XboxBvhBuilder.dll`) is off: every ray misses, and a stand-in lights rooms (`VICTORY_AMBIENT`) | the launcher's `-RayTracing` turns it on: rooms take the title's own light (runs 48, 49) at 7 fps, with 3 GB more RAM; since 2026-11-29 the structures' sizes are answered at the builder's call and the node test follows the GPU vendor's own emulation, not run yet (plan B10) |
 | Pipelines the title asks for through device method `0x1c8` (16,384 calls or more a run) are not made | open; method `0x218` was read as a lookup with a fallback (after kelvaroq), `0x1c8` may be the same (plan B9) |
 | The submitting thread, the frame's critical path, waits 40-80 ms a frame for one 240-byte fill of constants that a flight's shader may write (`0x992738280`, every run; still 36 ms in run 45) | **fixed** (run 57): such fills in the copy's own list are read on the card at their place, and a submission is cut behind the copy's list for those in a later one (`VICTORY_PLACED_ORDER=1`, in the NVIDIA profile); no waits for flights left ([plan](docs/PLAN-NVIDIA.md), A4) |
 | The card is 99 % busy and sets the frame; one wave64 dispatch, the decal heap's defragmentation, took 8.5 ms of it | left out in the NVIDIA profile (runs 60b-64: 85.1 to 79.4 ms); on top now the trees' culling (4.5 ms, translated exactly), then the light and screen probes (plan A3) |
-| Five private blocks of exactly 1 GiB (4.1 GB in memory) that are neither the title's nor the layer's heap | they appear with the title's loading (three in the loading screen, five in the world, run 67) and grow with its streaming; whose is open (plan C6) |
+| Five private blocks of exactly 1 GiB (4.1 GB in memory) that are neither the title's nor the layer's heap | they appear with the title's loading (three in the loading screen, five in the world, run 67) and grow with its streaming; not the driver's compiler (none compiled in run 67); `VICTORY_BIG_ALLOCS=1` (diagnostics) names who reserves them, not run yet (plan C6, T26) |
 | RAM grew 20-40 MB a minute standing still: every new value of the filler words in a placed view's description was a shape kept for the run (~920 MB in three hours) | **fixed** (run 45: 1.6-2.1 MB a minute); `VICTORY_PLACED_FILLER=1` undoes it |
 | 9.4 GB of write-combined memory committed (2.9 GB in RAM) in blocks of 64 and 32 MB that none of the layer's own buffers explain: most likely the command allocators, each of which keeps the room of the biggest list it ever recorded (an allocator's `Reset` gives nothing back); 2,046 host lists were alive at the end of run 45, each with a prelude of its own | preludes shared from a pool (`VICTORY_PRELUDE_POOL=1`) and allocators taken anew every 30 s (`VICTORY_ALLOCATOR_TRIM=1`), both after skornuta/victory-memory-stack and in the NVIDIA profile (run 67: 8.8 to 8.3 GB committed, 2.8 to 2.3 in RAM); idle lists let go after 10 s (on) |
 | The shared buffers' pool holds 1.47 GB for 611 MB of buffers: each takes at least 64 KiB, some 4,000 are cut a second, and a piece given back rests 2.5 s | `VICTORY_SHARED_REST_MS=1000` in the NVIDIA profile (run 67) |
@@ -277,9 +277,12 @@ On this fork's RTX 3070 (FSR 3.1, as AMD's SDK offers NVIDIA cards) it gave
 **Ray tracing.** The launcher's `-RayTracing` (`VICTORY_BVH_BUILDER=1`) runs the
 title's own structure builder, so that its traced light, reflections and
 shadows replace the stand-in. On the RX 7900 XTX it gives rooms their indirect
-light, at about 40 ms a frame more; on this card every pipeline it needs is
-made, but it has not been run yet ([plan](docs/PLAN-NVIDIA.md), B10;
-[docs/fork-ray-tracing.md](docs/fork-ray-tracing.md)).
+light, at about 40 ms a frame more; on this card it did so too (runs 48 and 49),
+at 7 fps and 3 GB more RAM. The structures' compacted sizes are answered at the
+builder's call and copied behind their list since 2026-11-29 (after
+trustno1-coder's tree, where they took the frame from 84 to 51 ms), and the node
+test follows the GPU vendor's own emulation; not run yet
+([plan](docs/PLAN-NVIDIA.md), B10; [docs/fork-ray-tracing.md](docs/fork-ray-tracing.md)).
 
 ### Other settings
 

@@ -1012,8 +1012,14 @@ fn buffer_copy(this: This, list: &crate::host::HostList, to: *mut u8, from: *con
     if len == 0 {
         return;
     }
-    if list.place_copy(to as usize, from as usize, len) {
+    let placed = list.place_copy(to as usize, from as usize, len);
+    // (`VICTORY_BVH_SIZE_COPY=1`: a size the builder stores comes from title
+    // memory once the list has run.)
+    let late = !placed && crate::host::place::late_size_copy(to as usize, from as usize, len);
+    if placed {
         with_state(this, |_, state| state.copied());
+    } else if late {
+        list.defer_write(to, Written::From(from as u64), len);
     } else {
         list.defer_copy(to, from, len);
     }

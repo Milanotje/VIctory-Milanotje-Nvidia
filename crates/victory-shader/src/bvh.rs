@@ -24,8 +24,8 @@
 //! | 0-3 | triangle 0-3 of a triangle node |
 //! | 4 | box node, 16-bit floats (64 bytes) |
 //! | 5 | box node, 32-bit floats (128 bytes) |
-//! | 6 | instance: not read by the instruction |
-//! | 7 | procedural primitive: not read by the instruction |
+//! | 6 | instance: not read by the instruction; all ones returned |
+//! | 7 | procedural primitive: not read by the instruction; all ones returned |
 //!
 //! # Box nodes
 //!
@@ -57,16 +57,22 @@
 //!
 //! # Where this comes from
 //!
-//! The node formats, the descriptor bits and the tests are those of the
-//! public software emulation of this instruction in the open-source Vulkan
-//! driver for this GPU family (box test and sorting network as there; the
-//! triangle test is the watertight one it uses, Woop, Benthin and Wald,
-//! JCGT 2013), and agree with what the title's own structure
-//! builder writes and its trace programs read. Not known from either: how
-//! the console rounds, which of two boxes entered at the same distance it
-//! returns first, and what it returns for a ray exactly through an edge
-//! (here: a hit in both triangles of the edge) or for kinds 6 and 7 (here:
-//! a triangle miss; the title's programs do not read it).
+//! The node formats, the descriptor bits and the triangle test are those of
+//! the public software emulation of this instruction in the open-source
+//! Vulkan driver for this GPU family (the triangle test is the watertight one
+//! it uses, Woop, Benthin and Wald, JCGT 2013), and agree with what the
+//! title's own structure builder writes and its trace programs read. The box
+//! test, the sorting network and the answer for kinds 6 and 7 are those of
+//! the GPU vendor's own emulation of the instruction (GPURT
+//! `IntersectCommon.hlsl`, the library the console's ray tracing is built
+//! on): the slab planes picked by the direction's sign, so a box whose
+//! minimum lies above its maximum is never entered; the entry distance
+//! clamped to the origin and compared with the extent inclusively; children
+//! sorted by that clamped distance with GPURT's network and swap rule; and
+//! all ones for an instance or a procedural node. Not known: how the console
+//! rounds, how many units in the last place it grows a box by (GPURT's
+//! `BOX_EXPANSION_DEFAULT_AMOUNT`; none here), and what it returns for a ray
+//! exactly through an edge (here: a hit in both triangles of the edge).
 
 /// The result dword for a box the ray misses, or a child that is not there.
 pub const NONE: u32 = 0xffff_ffff;
@@ -127,7 +133,10 @@ pub fn intersect(words: &[u32; 28], kind: u32, ray: &Ray, sort: bool) -> [u32; 4
         4 => boxes(&children(words), &boxes16(words), ray, sort),
         5 => boxes(&children(words), &boxes32(words), ray, sort),
         k @ 0..=3 => triangle(&triangle_vertices(words, k), ray).map(f32::to_bits),
-        _ => MISS.map(f32::to_bits),
+        // An instance or a procedural node: the hardware answers -1 in all
+        // four dwords (AMD GPURT `IntersectCommon.hlsl`: "User defined node.
+        // HW returns -1"); the traversal handles the node itself.
+        _ => [u32::MAX; 4],
     }
 }
 
@@ -191,23 +200,31 @@ pub fn boxes(children: &[u32; 4], boxes: &[[f32; 6]; 4], ray: &Ray, sort: bool) 
         for a in 0..3 {
             let low = (b[a] - ray.origin[a]) * inverse[a];
             let high = (b[3 + a] - ray.origin[a]) * inverse[a];
-            near[a] = low.min(high);
-            far[a] = low.max(high);
+            // The planes by the direction's sign, as the hardware picks
+            // them (GPURT `fast_intersect_bbox`): a box whose minimum lies
+            // above its maximum is never entered, whatever its pointer.
+            (near[a], far[a]) = if inverse[a] >= 0.0 { (low, high) } else { (high, low) };
         }
         let enter = near[0].max(near[1]).max(near[2]);
         let leave = far[0].min(far[1]).min(far[2]);
-        // A box whose minimum x is NaN is switched off. A child that is not
-        // there may have inverted infinite bounds, which every ray enters at
-        // minus infinity: it would be first of the sorted children and end
-        // the walk before them (DexNom/VIctory bc3cd4b0).
-        if children[n] != NONE && !b[0].is_nan() && leave >= enter.max(0.0) && enter < ray.extent {
+        // Entered from the origin on (never before it) and up to the ray's
+        // extent, both ends counting.
+        let from = enter.max(0.0);
+        let to = leave.min(ray.extent);
+        // A box whose minimum x is NaN is switched off (the builder's
+        // inactive child). A child that is not there may have inverted
+        // infinite bounds (DexNom/VIctory bc3cd4b0); its pointer says so.
+        if children[n] != NONE && !b[0].is_nan() && !enter.is_nan() && !leave.is_nan() && from <= to {
             ids[n] = children[n];
-            distances[n] = enter;
+            distances[n] = from;
         }
     }
     if sort {
-        for (a, b) in [(0, 1), (2, 3), (0, 2), (1, 3), (1, 2)] {
-            if distances[b] < distances[a] {
+        // GPURT's network and rule: a child the ray misses goes back
+        // whatever its distance; of two at the same distance the first
+        // stays first.
+        for (a, b) in [(0, 2), (1, 3), (0, 1), (2, 3), (1, 2)] {
+            if (ids[b] != NONE && distances[b] < distances[a]) || ids[a] == NONE {
                 distances.swap(a, b);
                 ids.swap(a, b);
             }
@@ -430,12 +447,18 @@ pub(crate) mod tests {
             intersect(&node, 5, &short, true),
             [0x20c, 0x400, NONE, NONE]
         );
-        // An entry exactly at the extent is no hit.
+        // An entry exactly at the extent is a hit (GPURT compares with
+        // `<=`), one just past it is not.
         let exact = Ray {
             extent: 19.0,
             ..ray
         };
-        assert_eq!(intersect(&node, 5, &exact, true), [0x20c, NONE, NONE, NONE]);
+        assert_eq!(intersect(&node, 5, &exact, true), [0x20c, 0x400, NONE, NONE]);
+        let short_of = Ray {
+            extent: 18.999,
+            ..ray
+        };
+        assert_eq!(intersect(&node, 5, &short_of, true), [0x20c, NONE, NONE, NONE]);
         // Backwards: nothing.
         let back = Ray::new([0.0; 3], [-1.0, 0.0, 0.0], 1000.0);
         assert_eq!(intersect(&node, 5, &back, true), [NONE; 4]);
@@ -664,12 +687,44 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn instances_and_procedural_nodes_return_a_triangle_miss() {
+    fn instances_and_procedural_nodes_return_all_ones() {
+        // As the hardware (GPURT `IntersectCommon.hlsl`: "User defined node.
+        // HW returns -1"): the traversal handles such a node itself.
         let node = triangles(&TRIANGLE, 9);
         let ray = Ray::new([0.0; 3], [0.0, 0.0, 1.0], 100.0);
         for k in [6, 7] {
-            assert_eq!(intersect(&node, k, &ray, true), MISS.map(f32::to_bits));
+            assert_eq!(intersect(&node, k, &ray, true), [u32::MAX; 4]);
         }
+    }
+
+    /// A box whose minimum lies above its maximum (as a refit leaves an
+    /// emptied child) is never entered, even with a pointer: the planes are
+    /// picked by the direction's sign (GPURT `fast_intersect_bbox`).
+    #[test]
+    fn an_inverted_box_is_never_entered() {
+        let inverted = [1.0, 1.0, 1.0, -1.0, -1.0, -1.0];
+        let around = [-1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
+        let far = [20.0, -1.0, -1.0, 22.0, 1.0, 1.0];
+        let empty = [f32::INFINITY, f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+        for direction in [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.3, -0.5, 0.8]] {
+            let ray = Ray::new([0.0; 3], direction, 100.0);
+            assert_eq!(boxes(&[8, 16, 24, 32], &[inverted, empty, inverted, empty], &ray, true), [NONE; 4]);
+        }
+        let ray = Ray::new([0.0; 3], [1.0, 0.0, 0.0], 100.0);
+        assert_eq!(boxes(&[8, 16, 24, 32], &[inverted, far, empty, around], &ray, true), [32, 16, NONE, NONE]);
+    }
+
+    /// Boxes the origin lies in are entered at 0 and keep their order;
+    /// a box entered exactly at the ray's extent is a hit.
+    #[test]
+    fn entries_are_clamped_to_the_origin_and_the_extent_counts() {
+        let inside = |w: f32| [-w, -w, -w, w, w, w];
+        let ray = Ray::new([0.0; 3], [1.0, 0.0, 0.0], 100.0);
+        // Before: sorted by how far behind the origin the box began.
+        assert_eq!(boxes(&[8, 16, 24, NONE], &[inside(1.0), inside(5.0), inside(3.0), inside(1.0)], &ray, true), [8, 16, 24, NONE]);
+        let at_end = [100.0, -1.0, -1.0, 101.0, 1.0, 1.0];
+        let past_end = [100.5, -1.0, -1.0, 101.0, 1.0, 1.0];
+        assert_eq!(boxes(&[8, 16, NONE, NONE], &[at_end, past_end, at_end, at_end], &ray, true), [8, NONE, NONE, NONE]);
     }
 
     #[test]

@@ -9,8 +9,12 @@ for next to nothing (below).
 On the NVIDIA fork's RTX 3070 (2026-11-28): the 52 builder programs translate
 at 32 lanes and every one makes its pipeline (checked offline with
 `VICTORY_HOST_WAVE=32 victory translate --pipelines`), and so do the trace
-programs of `shaders.rpf`. The builder has not been run on that card yet; the
-launcher's `-RayTracing` sets `VICTORY_BVH_BUILDER=1`. The NVIDIA profile runs
+programs of `shaders.rpf`. Runs 48 and 49 ran the builder whole: rooms took the
+title's own light, at 7 fps. Since 2026-11-29 the structures' compacted sizes
+are answered at the builder's call and copied behind their list (below, after
+trustno1-coder's tree), and the node test follows the GPU vendor's own
+emulation (below); not run yet. The launcher's `-RayTracing` sets
+`VICTORY_BVH_BUILDER=1` and `VICTORY_BVH_SIZE_COPY=1`. The NVIDIA profile runs
 the stand-in at `VICTORY_AMBIENT=0.8`. See `docs/PLAN-NVIDIA.md`, B10 and B11.
 
 ## What the title does
@@ -103,6 +107,8 @@ after it was given them as an unordered access view.
 | `VICTORY_BVH_SIZES_WAIT=1` | submissions that ask for structures' sizes are waited for (off: no help, slow) |
 | `VICTORY_BVH_BOUNDS=0` | the builder's accesses are not bounded |
 | `VICTORY_BVH_TRACE=1` | logs what sizes are asked, when they came, and the copies (diagnostics) |
+| `VICTORY_BVH_SIZE_ANSWER=0` | leaves compacted-size slots to the builder's own late store (on with the builder: `dxr.rs`) |
+| `VICTORY_BVH_SIZE_COPY=1` | the title's small copies out of the size slots go behind their list (the launcher's `-RayTracing` sets it) |
 | `VICTORY_BVH_QUARANTINE=1` | nothing it stores comes back to title memory |
 | `VICTORY_MEMORY_CARD_MB` | the most of it on the card (4096) |
 | `VICTORY_MEMORY_DUMP=<folder>` | a file `go` there writes the arenas out (diagnostics) |
@@ -121,7 +127,20 @@ dispatches, faults and what came.
   slot held before, another structure's size, and the copy wrote over the
   neighbours. Waiting for a submission that asks (`VICTORY_BVH_SIZES_WAIT=1`)
   did not mend it and costs some 20 ms a frame (light-15): the title asks in
-  every frame, and what it read was as old as before. Open.
+  every frame, and what it read was as old as before. Mended since 2026-11-29
+  as trustno1-coder's tree mends it (not run here yet): the builder's
+  prebuild and batched-build methods are wrapped (`dxr.rs`, their `801070ae`),
+  and the size the builder told the title for those inputs is in the slot when
+  the title reads it, kept against the builder's late store until the slot is
+  asked for another kind of information (`VICTORY_BVH_SIZE_ANSWER`, on with the
+  builder); and the title's small copies out of the size slots go behind their
+  list, once the card's bytes have landed (`VICTORY_BVH_SIZE_COPY=1`, their
+  `655611b6`). There: 84.2 ms a frame with rays, 68.6 with the first, 50.8
+  with the second (RTX 5080).
+- A packed structure that replaced another at the same address gave its pages
+  back and was placed elsewhere, while the card's directory still named the old
+  places: rays walked packed bytes until their iteration limit. Its pages stay
+  now (`memory.rs` `replaced`, trustno1-coder's `49269a79`).
 - What a structure that was written over says of its size sent the builder's
   copy of it through gigabytes of other structures; bounded now
   (`VICTORY_BVH_BOUNDS`). Pages touched that are not there: 2,500 a frame
@@ -138,9 +157,16 @@ dispatches, faults and what came.
   run so far.
 - An access to a page that is not there is lost (a read gives zero, a store is
   dropped).
-- Not publicly documented, and assumed: the instruction's rounding, the order
-  of two boxes entered at the same distance, and the result for a ray exactly
-  through an edge.
+- The box test, the sorting network and the answer for instance and
+  procedural nodes follow the GPU vendor's own emulation of the instruction
+  since 2026-11-29 (GPURT `IntersectCommon.hlsl`; translator 7): slab planes
+  by the direction's sign, so a box whose minimum lies above its maximum is
+  never entered (it was, at minus infinity, whenever its pointer was set); the
+  entry clamped to the origin and the extent inclusive; the clamped entry as
+  the sort key, GPURT's network and swap rule; all ones for kinds 6 and 7.
+  Not known: the instruction's rounding, how many units in the last place it
+  grows a box by (GPURT's `BOX_EXPANSION_DEFAULT_AMOUNT`; none here), and the
+  result for a ray exactly through an edge.
 
 ## Without rays: the stand-in (`crates/victory-gpu/src/ambient.rs`)
 

@@ -15,7 +15,8 @@
 # -RenderScale       auto, or 0.5 to 1.0: the render size over the output (Series X only; VICTORY_RENDER_SCALE)
 # -Upscaler          auto (DLSS when NVIDIA's Streamline files are there), title, dlss, or fsr4k (Series X, 4K)
 # -DlssPreset        default, e, f, j, k, l, m (VICTORY_DLSS_PRESET)     -Fsr4KMode  quality, balanced, performance
-# -RayTracing        the title's ray-traced indirect light (VICTORY_BVH_BUILDER; about a third slower)
+# -RayTracing        the title's ray-traced indirect light (VICTORY_BVH_BUILDER; about a third slower), with
+#                    the builder's compacted sizes copied once their list has run (VICTORY_BVH_SIZE_COPY)
 # -FpsCap            title (its own), none, or frames a second: 30, 40, 60, ... (VICTORY_FRAME_INTERVAL_MS)
 # -TextureMax        profile (the card's profile), or the largest texture side: 256, 512, 1024, 2048, 4096
 # -Renderer          fast (the default), noports (without the renderer patches) or safe (without the newer ways)
@@ -151,7 +152,10 @@ function ConvertTo-Run($c, [bool]$translate, [bool]$needExe = $true) {
             $notes += 'The render scale applies to the Series X profile only: left out.'
         } else { $more.VICTORY_RENDER_SCALE = $scale.ToString('0.###', $inv) }
     }
-    if ($c.RayTracing) { $more.VICTORY_BVH_BUILDER = '1' }
+    # The structures' compacted sizes reach the title's copies behind their list (trustno1-coder 655611b6:
+    # 84 -> 51 ms a frame with ray tracing on an RTX 5080); answered at the builder's call besides (on with the
+    # builder, VICTORY_BVH_SIZE_ANSWER=0 leaves it).
+    if ($c.RayTracing) { $more.VICTORY_BVH_BUILDER = '1'; $more.VICTORY_BVH_SIZE_COPY = '1' }
     if ($c.FpsCap -eq 'none') { $more.VICTORY_FRAME_INTERVAL_MS = '0' }
     elseif ($c.FpsCap -match '^\d+$' -and [int]$c.FpsCap -ge 1 -and [int]$c.FpsCap -le 1000) {
         $more.VICTORY_FRAME_INTERVAL_MS = (1000.0 / [int]$c.FpsCap).ToString('0.###', $inv)

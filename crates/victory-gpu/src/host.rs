@@ -1026,6 +1026,10 @@ fn create() -> windows::core::Result<Host> {
             }
         }
         let mut device: Option<ID3D12Device> = None;
+        // The device's and the driver's reservations followed from their
+        // start (`VICTORY_BIG_ALLOCS=1`).
+        #[cfg(feature = "diagnostics")]
+        crate::bigalloc::patch();
         // Diagnostics: the software adapter, on which a shader's wild access
         // is an access violation in this process (a crash report with the
         // address and instruction) instead of a GPU fault and driver reset.
@@ -4077,7 +4081,7 @@ mod card_steps;
 #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 pub(crate) mod indirects;
 mod panel;
-mod place;
+pub(crate) mod place;
 pub(crate) mod rec;
 mod send;
 mod upq;

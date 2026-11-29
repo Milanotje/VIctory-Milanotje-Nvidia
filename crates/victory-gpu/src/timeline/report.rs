@@ -194,6 +194,12 @@ impl Names {
         name
     }
 
+    /// A name for `address` ([`Names::of`]), and whether it is in our own
+    /// module.
+    pub(crate) fn frame(&mut self, address: usize) -> (String, bool) {
+        (self.of(address), Self::module(address).2)
+    }
+
     /// Where a stack says the thread was: the innermost functions that are
     /// not the standard library's or this module's.
     pub(crate) fn site(&mut self, stack: &[usize; DEPTH]) -> String {
