@@ -25,7 +25,7 @@ frame rate. The plan was rewritten on 2026-11-28; its earlier history is in git
 
 ## Where it stands
 
-Committed and pushed up to `26ecf0c` (`a-publier`); the research of 2026-11-29 (afternoon) below is not. Runs 46
+Committed and pushed up to `2120d941` (`a-publier`, after run 74), the research of 2026-11-29 (afternoon) included. Runs 46
 to 71 are in the plan's section 4. The frame is 75-80 ms standing still without rays (run 71: 75.0 ms), 101 ms
 with them; the card is 99 % busy and sets it.
 
@@ -76,7 +76,7 @@ put the card over the line where idle textures are let go, 234 a minute, 158 mad
 off by default after 74): that room is given up once the targets have settled (`VICTORY_CARD_ROOM_FOR_TARGETS_SETTLE_MS`,
 readmet3xt-lab `21b040da`). Next: run 73 (T30, plan section 2.1), which also confirms the frame.
 
-**Run 73 (T30) done** (`2026-11-29_18-36-43`, plan section 4; nothing committed since `26ecf0c`): the targets' room
+**Run 73 (T30) done** (`2026-11-29_18-36-43`, plan section 4; committed with run 74 at `2120d941`): the targets' room
 was 0 standing still and textures made again fell from 158 to 9 a minute. The frame 100.1 ms with 6 % more draws:
 run 72's 92.9 ms was the place or chance, the list switches make the frame neither faster nor slower. Private
 23.0 GB (72: 22.2, runs 69/70 without the list switches: 24.4-24.5); host lists ~950 alive and the driver's command
