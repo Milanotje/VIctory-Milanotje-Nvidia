@@ -25,7 +25,7 @@ The work packages, what was measured, the tests for the next runs and how a run
 is done are in **[docs/PLAN-NVIDIA.md](docs/PLAN-NVIDIA.md)**; the short version
 for whoever picks this up is **[docs/HANDOVER.md](docs/HANDOVER.md)**.
 
-## Where it stands (2026-11-28)
+## Where it stands (2026-11-29)
 
 Tested on one machine: Windows 11, Ryzen 7 5800X (8 cores), 32 GB RAM with a
 32-48 GB page file, GeForce RTX 3070 8 GB (driver 621.40), 1080p, Series S
@@ -50,6 +50,10 @@ at the first place after the opening:
 | 43 | the merge of trustno1-coder's `0cef07e` (volumetric light widened, raw views clamped, slot heaps apart, probe filter), translator 5 | 74.6 ms (one run); **the squares on skin and hair are gone** |
 | 44 | translator 6: three of the four compute pipelines the driver refused are made | 85.6 ms (one run, more draws a frame) |
 | 45 | the RAM leak of long sessions fixed (shapes of placed views) | not a timing run (81.8 ms with heap profiling on); private memory now grows 1.6-2.1 MB a minute standing still, was 20-40 |
+| 57 | constants behind a copy at its place filled on the card at their place, and submissions cut behind the copy's list (`VICTORY_PLACED_ORDER=1`, in the NVIDIA profile) | 85.3 ms, p95 93 (105): the submitting thread works 45 ms a frame instead of 69 and no longer waits for flights; the card (99 % busy) now sets the frame |
+| 60b-64 | the decal heap's defragmentation (`CS_DefragHeap_ComputeRelocations`, one wave64 dispatch of 8.5 ms on the card) left out (`VICTORY_SKIP_PIPELINES=02384a60fda6f2d0`, in the NVIDIA profile) | **79.4 ms** median against 85.1, three runs a side, alternating; decals as before |
+| 66 | the card no longer kept awake between submissions (`VICTORY_CARD_AWAKE` off, as trustno1-coder did) | 76.5 ms off against 78.2 on, 20 of 29 phases faster off (one run, by turns) |
+| 67 | **RAM**: preludes shared from a pool, command allocators taken anew every 30 s (after skornuta/victory-memory-stack), the window grid 1 MiB, shorter rests for shared pieces, lighter device-removed data (all in the NVIDIA profile) | 75.6 ms; **private memory 24.0 to 21.6 GB, the working set 22.9 to 20.6 GB, the PC's free memory 3.9 to 6.2 GB** |
 
 For comparison, the same fork runs at about 45 ms (22 fps) on an i9-12900K with
 an RX 7900 XTX and 64 GB.
@@ -89,10 +93,13 @@ What was found on this card, and what is done about it:
 | 7 compute pipelines refused by the driver (`E_INVALIDARG`) | one fixed (run 30: a translator fault, after codec_d's `545f890`), more by the trustno1 merge and translator 6 (run 44); 1 open: `6b82bc7d`, the effect `vfx_triangleClip:CS_CollectTriangles_Meshlets`, whose shared memory is the host's whole 32 KiB (plan B17) |
 | The title's ray-tracing structure builder (52 programs of `XboxBvhBuilder.dll`) is off: every ray misses, and a stand-in lights rooms (`VICTORY_AMBIENT`) | every builder program translates and makes its pipeline on this card (checked offline); the launcher's `-RayTracing` turns it on: not run here yet (plan B10) |
 | Pipelines the title asks for through device method `0x1c8` (16,384 calls or more a run) are not made | open; method `0x218` was read as a lookup with a fallback (after kelvaroq), `0x1c8` may be the same (plan B9) |
-| The submitting thread, the frame's critical path, waits 40-80 ms a frame for one 240-byte fill of constants that a flight's shader may write (`0x992738280`, every run; still 36 ms in run 45) | `VICTORY_PLACED_ORDER=1` halves the wait but gains nothing while the card is 96% busy (run 20); off. Next to measure: `VICTORY_FILL_TITLE=2` ([plan](docs/PLAN-NVIDIA.md), A4) |
+| The submitting thread, the frame's critical path, waits 40-80 ms a frame for one 240-byte fill of constants that a flight's shader may write (`0x992738280`, every run; still 36 ms in run 45) | **fixed** (run 57): such fills in the copy's own list are read on the card at their place, and a submission is cut behind the copy's list for those in a later one (`VICTORY_PLACED_ORDER=1`, in the NVIDIA profile); no waits for flights left ([plan](docs/PLAN-NVIDIA.md), A4) |
+| The card is 99 % busy and sets the frame; one wave64 dispatch, the decal heap's defragmentation, took 8.5 ms of it | left out in the NVIDIA profile (runs 60b-64: 85.1 to 79.4 ms); on top now the trees' culling (4.5 ms, translated exactly), then the light and screen probes (plan A3) |
+| Five private blocks of exactly 1 GiB (4.1 GB in memory) that are neither the title's nor the layer's heap | they appear with the title's loading (three in the loading screen, five in the world, run 67) and grow with its streaming; whose is open (plan C6) |
 | RAM grew 20-40 MB a minute standing still: every new value of the filler words in a placed view's description was a shape kept for the run (~920 MB in three hours) | **fixed** (run 45: 1.6-2.1 MB a minute); `VICTORY_PLACED_FILLER=1` undoes it |
-| 9.4 GB of write-combined memory committed (2.9 GB in RAM) in blocks of 64 and 32 MB that none of the layer's own buffers explain: most likely the command allocators, each of which keeps the room of the biggest list it ever recorded; 2,046 host lists were alive at the end of run 45 | idle lists let go after 10 s (on); `VICTORY_LIST_FIT=1` and `VICTORY_THIN_BACK_EARLY=1` (built, not measured yet) |
-| The shared buffers' pool holds 1.47 GB for 611 MB of buffers: each takes at least 64 KiB, some 4,000 are cut a second, and a piece given back rests 2.5 s | `VICTORY_SHARED_REST_MS` shortens the rest (built, not measured yet) |
+| 9.4 GB of write-combined memory committed (2.9 GB in RAM) in blocks of 64 and 32 MB that none of the layer's own buffers explain: most likely the command allocators, each of which keeps the room of the biggest list it ever recorded (an allocator's `Reset` gives nothing back); 2,046 host lists were alive at the end of run 45, each with a prelude of its own | preludes shared from a pool (`VICTORY_PRELUDE_POOL=1`) and allocators taken anew every 30 s (`VICTORY_ALLOCATOR_TRIM=1`), both after skornuta/victory-memory-stack and in the NVIDIA profile (run 67: 8.8 to 8.3 GB committed, 2.8 to 2.3 in RAM); idle lists let go after 10 s (on) |
+| The shared buffers' pool holds 1.47 GB for 611 MB of buffers: each takes at least 64 KiB, some 4,000 are cut a second, and a piece given back rests 2.5 s | `VICTORY_SHARED_REST_MS=1000` in the NVIDIA profile (run 67) |
+| Host copies of title memory on a 4 MiB grid (3.1 GB, 2 GB of them for asks without a length) | a 1 MiB grid with tails cut at the ask (`VICTORY_WINDOW_KB=1024`, `VICTORY_WINDOW_TAILS=1`, in the NVIDIA profile; run 67: 3.1 to 2.6 GB, though finer copies overlap) |
 | A window and a phone in the opening were black | **the window and the phone's body fixed** (run 30): the program that blurs the scene for glass, `CS_AlphTransmissionPrefilterMip`, never had a pipeline. The phone's screen is still black: its app is drawn into a 736x1280 target (run 31), but the screen reads it some other way (plan B1) |
 | More card room for title buffers and windows (`VICTORY_CARD_BUFFERS_MB=1300`, `VICTORY_CARD_WINDOWS_MB=650`) | measured, no gain on 8 GB (run 29) and textures let go |
 | Letting the title run two frames ahead at present (`VICTORY_SUBMIT_FRAMES=2`) | measured, no gain: the title's wait at present went to 0 ms, the frame stayed the same |
@@ -111,8 +118,9 @@ What is known to be wrong here:
   grainy hair and a straight edge along the pane (plan B8). The phone's screen
   is black (B1). Faces of coloured blocks were seen once in the cutscene (B2).
   Lucia's mouth does not move in cutscenes; the cause is not known.
-- **Memory**: the world takes about 24.5 GB of private memory and leaves under
-  2 GB of a 32 GB PC free (run 45); the goal is 16 GB. With the default 10 GB
+- **Memory**: the world takes about 21.6 GB of private memory (20.6 GB in RAM)
+  and leaves some 6 GB of a 32 GB PC free (run 67; 24.5 GB and under 2 GB free
+  in run 45); the goal is 16 GB. With the default 10 GB
   page file a 32 GB PC ran out of commit; set the page file to 32-48 GB. The
   card's 8 GB is 92 % used, so another program that takes video memory pushes
   textures off it; the launcher keeps 512 MB free for that
@@ -129,7 +137,7 @@ Built and on by default, but not run yet: room on the card for other programs,
 fewer empty texture blocks kept, idle host lists let go, new host lists left
 open for the title's reset, a submission's tables kept per thread, pipelines
 shared. Built and off, each for a run of its own: lists fitted to recordings,
-lists given back early, shorter rests for shared pieces. The plan's section 1
+lists given back early, the copy queue for preludes' uploads (T12). The plan's section 1
 lists them with the switch that undoes each, and section 2.3 the test that
 measures it.
 

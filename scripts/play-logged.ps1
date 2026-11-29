@@ -52,11 +52,11 @@ $Exe = (Resolve-Path $Exe).Path
 $run = Join-Path $root ("out\runs\" + (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'))
 New-Item -ItemType Directory -Force (Join-Path $run 'frames') | Out-Null
 
-# The settings of scripts\play.ps1.
+# The settings of scripts\play.ps1 (not VICTORY_CARD_AWAKE since run 66: see there).
 $settings = @{
     VICTORY_TEXTURE_NO_WAIT = '1'; VICTORY_RELAY = '2'; VICTORY_WIDE_BACK = '1'; VICTORY_CARD_REHASH_RUNS = '1'
     VICTORY_JOIN_COPIES = '1'; VICTORY_INDIRECT_WINDOW = '1'; VICTORY_RELAY_COPY = '1'; VICTORY_CARD_STEPS = '2'
-    VICTORY_INDIRECT_BATCH = '2'; VICTORY_MAP_THREADS = '1'; VICTORY_TITLE_PRIORITIES = '0'; VICTORY_CARD_AWAKE = '1'
+    VICTORY_INDIRECT_BATCH = '2'; VICTORY_MAP_THREADS = '1'; VICTORY_TITLE_PRIORITIES = '0'
     VICTORY_SHOW_AFTER = '1'; VICTORY_AMBIENT = '0.8'; VICTORY_D3D12_DRED = 'light'
 }
 if ($Safe) {
@@ -111,6 +111,19 @@ if (-not $NoCardProfile -and $cardName -match 'NVIDIA') {
     # defragmentation (CS_DefragHeap_ComputeRelocations, plan A3) left out: 85.1 -> 79.4 ms median, the sides
     # not overlapping; decals as always over some six minutes. Diagnostics builds only (target\diag).
     $cardProfile.VICTORY_SKIP_PIPELINES = '02384a60fda6f2d0'
+    # Run 67 against run 66 (ten minutes standing still, all five at once; plan C6, T25): private 23.97 ->
+    # 21.56 GB, the working set 22.9 -> 20.6 GB, the PC's free memory 3.9 -> 6.2 GB, the frame no slower
+    # (77.7 -> 75.6 ms); the picture fine (the user). Preludes shared from a pool and command allocators taken
+    # anew every 30 s (after skornuta/victory-memory-stack), the shared pool's rest 1 s, the window grid 1 MiB
+    # with tails cut at the ask, and device-removed data with the faulting address only (-Extra
+    # 'VICTORY_D3D12_DRED=light' for the breadcrumbs, when hunting a device loss; 'VICTORY_WINDOW_KB=4096' for
+    # the old grid).
+    $cardProfile.VICTORY_PRELUDE_POOL = '1'
+    $cardProfile.VICTORY_ALLOCATOR_TRIM = '1'
+    $cardProfile.VICTORY_SHARED_REST_MS = '1000'
+    $cardProfile.VICTORY_WINDOW_KB = '1024'
+    $cardProfile.VICTORY_WINDOW_TAILS = '1'
+    $cardProfile.VICTORY_D3D12_DRED = 'faults'
 }
 foreach ($k in $cardProfile.Keys) { $settings[$k] = $cardProfile[$k] }
 if ($CaptureWorld) { $settings.VICTORY_CAPTURE_WORLD = '1' }

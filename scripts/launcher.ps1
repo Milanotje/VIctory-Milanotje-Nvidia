@@ -429,8 +429,8 @@ function Show-Window($c, $ask) {
     # Left, under window and input: memory.
     $g = & $group 'Memory' 16 582 440 112
     & $choice $g 'VramHeadroom' 'Video memory left free (MB)' 24 @('0', '256', '512', '1024', '1536', '2048') 'VICTORY_VRAM_HEADROOM_MB: this much of the card''s budget stays free for other programs (a browser, a recorder), so that opening one does not push textures off the card. More is fewer textures on the card at once: later or blurrier ones, mostly on 8 GB cards.'
-    & $choice $g 'WindowKb' 'Copies of title memory (KiB)' 52 @('4096', '1024', '256') 'VICTORY_WINDOW_KB: the grid the host copies of title memory are cut on. Smaller takes less RAM (of 3.2 GB of copies about 1.9 GB was ever asked for); a copy then may be made in more pieces. Untested here (plan C1).'
-    & $check $g 'WindowTails' 'Cut copies at the ask too' 12 82 'VICTORY_WINDOW_TAILS=1: copies asked for without a length start at the ask instead of the grid cell (2.2 GB of the copies are of such asks). Pays only with a grid under 4096. Untested here (plan C1).'
+    & $choice $g 'WindowKb' 'Copies of title memory (KiB)' 52 @('4096', '1024', '256') 'VICTORY_WINDOW_KB: the grid the host copies of title memory are cut on. Smaller takes less RAM (of 3.2 GB of copies about 1.9 GB was ever asked for); a copy then may be made in more pieces. The NVIDIA profile uses 1024 since run 67 (plan C6); 4096 here leaves that as it is.'
+    & $check $g 'WindowTails' 'Cut copies at the ask too' 12 82 'VICTORY_WINDOW_TAILS=1: copies asked for without a length start at the ask instead of the grid cell (2.2 GB of the copies are of such asks). Pays only with a grid under 4096. On in the NVIDIA profile since run 67 (plan C6).'
     $controls['WindowTails'].Width = 420
 
     $bottom = [Math]::Max(702, $y2)

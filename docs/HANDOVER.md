@@ -1,4 +1,4 @@
-# Handover: where the NVIDIA work stands (2026-11-28, day)
+# Handover: where the NVIDIA work stands (2026-11-29, night)
 
 For a new session (or a new person) picking up this fork. Read this first, then
 [PLAN-NVIDIA.md](PLAN-NVIDIA.md) sections 0 to 2 and the work package you are given. The user's goals, in
@@ -16,32 +16,35 @@ frame rate. The plan was rewritten on 2026-11-28; its earlier history is in git
 - Build: `cargo build --locked --profile diag -p victory --features diagnostics` (about 1 minute,
   `target\diag\victory.exe`; it fails while a run holds the exe). Translator version 6; the shader cache holds
   it (`victory shaders`, about two minutes, only after a version bump).
+- Fetched as read-only remotes: `trustno1` (trustno1-coder/VIctory-NVIDIA), `mahan` (MahanYTT/VIctory-NVIDIA-Next,
+  on readmet3xt-lab's foxhound) and `sley`; never pushed to.
 - Beside the repository, read only: three other forks, `C:\Users\milan\Documents\kelvaroq`,
   `...\trustno1` (trustno1-coder/VIctory-NVIDIA) and `...\sley` (Spaghetih/victory-sley-fork); earlier
   studies of this repository and its runs, `C:\Users\milan\Documents\Codex\2026-11-27\kan\outputs\`; the
   user's notes per run, `out\PROBLEMEN.md` (git-ignored). The plan's section 5 says what each fork gave.
 
-## Uncommitted in the working tree
+## Where it stands
 
-The user has not asked for a commit yet. On top of `2283c5a`, built and tested (tests and the asset policy
-pass), none of it run in the game except the leak fix:
+Everything is committed and pushed (`a-publier`). Runs 46 to 67 are in the plan's section 4. The frame is
+75-80 ms standing still (run 67: 75.6 ms); the card is 99 % busy and sets it.
 
-- the RAM leak of long sessions fixed (`descriptor.rs` `without_filler`, plan C5; confirmed in run 45);
-- memory: room on the card (`VICTORY_VRAM_HEADROOM_MB`), empty texture blocks bounded by the budget, idle host
-  lists and our waiting lists let go after 10 s, lists' `Indirects`/`states`/`notes` give back room, the heap
-  pass deduped; lists fitted to recordings (`VICTORY_LIST_FIT`, off), lists given back early
-  (`VICTORY_THIN_BACK_EARLY`, off), shorter rests for shared pieces (`VICTORY_SHARED_REST_MS`);
-- the submitting thread: new host lists left open (`VICTORY_FRESH_OPEN`), a submission's batch kept per thread;
-- pipelines: one host pipeline shared by the title's pipelines with the same key (`VICTORY_PIPELINE_SHARE`);
-- diagnostics: asks while the title runs (`VICTORY_ASK_DIR`, `scripts/ask.ps1`), the heap profile by site
-  (`VICTORY_ALLOC_SITES`), the growth line, the memory map, a refused wave64 program's instruction;
-- scripts: the launcher (`scripts/launcher.ps1`, `.cmd`), `watch-run.ps1 -LiveSeconds` and `-Replay`,
-  `ab-summary.ps1`, `ask.ps1`, `play-logged.ps1` (the `ask` folder and the capture trigger in every run);
-- these documents, the README and the plan.
+- **A4 solved** (run 57): the fills of constants behind a copy at its place are read on the card at their place
+  (`host/place.rs` `place_constants`) and submissions are cut behind the copy's list (`VICTORY_PLACED_ORDER=1`);
+  the submitting thread no longer waits for flights.
+- **A3**: the decal heap's defragmentation left out (`VICTORY_SKIP_PIPELINES=02384a60fda6f2d0`, runs 60b-64:
+  85.1 to 79.4 ms). Ranked again in run 65: the trees' culling on top (4.5 ms), then the probes; the timing
+  run's 21.5 ms of the title's lists outside their commands is mostly the timing's own.
+- `VICTORY_CARD_AWAKE` is no longer set by the launchers (run 66, as trustno1-coder did).
+- **RAM** (run 67, the research of plan C6): preludes pooled (`VICTORY_PRELUDE_POOL`), allocators taken anew
+  every 30 s (`VICTORY_ALLOCATOR_TRIM`), the window grid 1 MiB with tails, the shared pool's rest 1 s,
+  `VICTORY_D3D12_DRED=faults`: private 24.0 to 21.6 GB, the working set 22.9 to 20.6 GB, the frame no slower.
 
-The plan's section 1 ("Built, not run yet") lists each with its file and the switch that undoes it.
+All of these are in the NVIDIA profile (`play-logged.ps1`). Next (plan C6 and 2.1): whose are the five private
+1 GiB blocks (4.1 GB; they come with the title's loading), the 86 blocks of 32 MB that appeared in run 67,
+windows without their double copies (759 MB); for the card T12 (`VICTORY_UP_QUEUE`, the preludes' uploads on a
+copy queue); foxhound's early depth test and write-combined switches as ports.
 
-## Run 46 (T1) done; next: run 47 confirms the leak fix
+## Run 46 (T1) done (kept for the history)
 
 Run 46 (`2026-11-28_20-12-21`): the headroom worked (card 6.7 GB against 7.1, textures let go 470 a minute
 against 1,157), RAM no gain (24.7 GB) and a new leak standing still (+90 MB a minute, host lists +40 a minute):
@@ -50,12 +53,13 @@ our waiting lists that `give_back_list` let go were never freed (plan section 4,
 flat at ~1,930, the 2 GiB block gone; private 23.6 GB against 24.5 in run 45, the card 6.65 GB against 7.14,
 textures let go 261 a minute against 1,157 (plan section 4). Next: T23 (`-RayTracing`).
 
-## Ready for run 46 (T1) (done; kept for the steps)
+## How a run goes (the steps of run 46, still the pattern)
 
-Everything built that is on by default, in one run, against run 45. **The user starts it**:
+**The user starts it**; pass the launcher's choices on the command line, since `-NoGui` takes the ones the GUI
+last saved (run 58):
 
 ```powershell
-scripts\launcher.ps1 -NoGui -Exe C:\Games\CTA6-CL\game_scarlett_master.exe
+scripts\launcher.ps1 -NoGui -Exe C:\Games\CTA6-CL\game_scarlett_master.exe -Console series-s -RayTracing:$false -Resolution auto -RenderScale auto -DlssPreset default -FpsCap title
 ```
 
 (`-PrintCommand` shows what it runs: `play-logged.ps1` with the Series S profile and
@@ -77,7 +81,8 @@ scripts\launcher.ps1 -NoGui -Exe C:\Games\CTA6-CL\game_scarlett_master.exe
    `'VICTORY_FRESH_OPEN=0'`, `'VICTORY_PIPELINE_SHARE=0'`.
 7. Write the result into the plan (section 4 and the work packages).
 
-After it: run 47 T23 (`-RayTracing`, the title's own light), run 48 T2, run 49 T3, run 50 T8 (plan section 2.1).
+For speed: a run with `VICTORY_CARD_AWAKE=turns` or `VICTORY_AB=10,<switch>` compares in one run
+(`scripts\turns-summary.ps1`, `scripts\ab-summary.ps1`); otherwise three runs a side, alternating.
 
 ## The rules that matter most
 

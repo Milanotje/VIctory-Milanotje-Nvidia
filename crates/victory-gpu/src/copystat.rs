@@ -1300,6 +1300,19 @@ fn log_memory() {
         mb(kept[6]),
         big_blocks(),
     );
+    let pooled: Vec<u64> = crate::host::PRELUDE_POOL.iter().map(|n| n.load(Relaxed)).collect();
+    let trims: Vec<u64> = crate::host::ALLOCATOR_TRIMS.iter().map(|n| n.load(Relaxed)).collect();
+    tracing::info!(
+        "memory, command memory: preludes taken again from the pool since the start {}, given back {}, let go \
+         past the spares {}, spare now {} (VICTORY_PRELUDE_POOL); allocators taken anew since the start: of host \
+         lists {}, of preludes {} (VICTORY_ALLOCATOR_TRIM)",
+        pooled[0],
+        pooled[1],
+        pooled[2],
+        crate::host::spare_preludes(),
+        trims[0],
+        trims[1],
+    );
     // Round 3: whether windows hold the same memory more than once (they
     // can, once they are cut finer than 4 MiB), and how many host lists
     // the title made and never used.

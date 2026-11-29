@@ -81,8 +81,10 @@ on the command line; `-PrintCommand` only shows what it would run. It starts `sc
 works alone (`-More @{NAME='value'}`). The NVIDIA profile in `play-logged.ps1`: `VICTORY_SHARED_POOL=1`,
 `VICTORY_PIPELINE_SLOW_WORKERS=5`, `VICTORY_CARD_ROOM_FOR_TARGETS_MB=1900`, `VICTORY_CARD_BUFFERS_MIN_MB=1`,
 `VICTORY_TEXTURE_MAX=512`, `VICTORY_TEXTURE_LOOK_MS=500`, `VICTORY_PLACED_ORDER=1` (since run 57),
-`VICTORY_SKIP_PIPELINES=02384a60fda6f2d0` (the decal defragmentation left out, since run 64; A3), DLSS when NVIDIA's Streamline files are in
-`Documents\streamline`, `VICTORY_D3D12_DRED=light`, `VICTORY_AMBIENT=0.8`; every run also gets `VICTORY_ASK_DIR`
+`VICTORY_SKIP_PIPELINES=02384a60fda6f2d0` (the decal defragmentation left out, since run 64; A3), since run 67
+(C6) `VICTORY_PRELUDE_POOL=1`, `VICTORY_ALLOCATOR_TRIM=1`, `VICTORY_SHARED_REST_MS=1000`, `VICTORY_WINDOW_KB=1024`,
+`VICTORY_WINDOW_TAILS=1` and `VICTORY_D3D12_DRED=faults` (`-Extra 'VICTORY_D3D12_DRED=light'` to hunt a device
+loss), DLSS when NVIDIA's Streamline files are in `Documents\streamline`, `VICTORY_AMBIENT=0.8`; every run also gets `VICTORY_ASK_DIR`
 (`<run>\ask`) and `VICTORY_CAPTURE_TRIGGER=1`; `victory warm --used` runs before each start. The launcher adds
 `VICTORY_VRAM_HEADROOM_MB=512`.
 
@@ -112,6 +114,10 @@ The session follows it:
 ---
 
 ## 1. Where it stands (2026-11-28)
+
+(Since then, 2026-11-29, runs 57 to 67 in section 4: the frame 75-80 ms standing still with the card setting it,
+A4 solved, the decal defragmentation left out; private memory 21.6 GB and the working set 20.6 GB in run 67, the
+research and what is open in C6. The figures below are those of run 45.)
 
 ### The frame
 
@@ -218,7 +224,7 @@ Tests and the asset policy pass. **On by default**, so run 46 (T1) runs all of t
 
 ### 2.1 The next runs
 
-Runs 46 to 64 are done (section 4). Next, in order:
+Runs 46 to 67 are done (section 4). Next, in order:
 
 | Run | Test | Start it with | For |
 |---|---|---|---|
@@ -228,6 +234,12 @@ Runs 46 to 64 are done (section 4). Next, in order:
 | ~~62~~ | A3, with | `scripts\launcher.ps1 -NoGui -Exe C:\Games\CTA6-CL\game_scarlett_master.exe -Console series-s -RayTracing:$false -Resolution auto -RenderScale auto -DlssPreset default -FpsCap title` | the decal defragmentation **on** (as run 57): the second run of that side |
 | ~~63~~ | A3, without | `scripts\launcher.ps1 -NoGui -Exe C:\Games\CTA6-CL\game_scarlett_master.exe -Console series-s -RayTracing:$false -Resolution auto -RenderScale auto -DlssPreset default -FpsCap title -Extra 'VICTORY_SKIP_PIPELINES=02384a60fda6f2d0'` | **left out**: the third of that side (60b, 61) |
 | ~~64~~ | A3, with | as run 62 | done (section 4): the sides do not overlap; leaving the defragmentation out is about 5 ms a frame faster standing still; in the NVIDIA profile since |
+| ~~65~~ | A3 | `... -Extra 'VICTORY_GPU_TIMING=1; VICTORY_D3D12_DRED=1'` | done (section 4): the passes ranked again without the defragmentation; on top the culling of trees, 4.5 ms standing still |
+| ~~66~~ | A3 | done (section 4): over ten minutes OFF about 2 ms faster (20 of 29 pairs), but the first five minutes the other way; turned off in the launchers as trustno1-coder did |
+| ~~67~~ | T25 | done (section 4): private -2.4 GB, the working set -2.3 GB, the frame no slower |
+| (67, as run) | T25 | `scripts\launcher.ps1 -NoGui -Exe C:\Games\CTA6-CL\game_scarlett_master.exe -Console series-s -RayTracing:$false -Resolution auto -RenderScale auto -DlssPreset default -FpsCap title -WindowKb 1024 -WindowTails -Extra 'VICTORY_PRELUDE_POOL=1; VICTORY_ALLOCATOR_TRIM=1; VICTORY_SHARED_REST_MS=1000; VICTORY_D3D12_DRED=faults; VICTORY_MEMORY_MAP=6'` | the RAM research of 2026-11-29 in one run (C6): ten minutes standing still at the usual place, against run 66 |
+| (66, as run) | A3 | `scripts\launcher.ps1 -NoGui -Exe C:\Games\CTA6-CL\game_scarlett_master.exe -Console series-s -RayTracing:$false -Resolution auto -RenderScale auto -DlssPreset default -FpsCap title -Extra 'VICTORY_CARD_AWAKE=turns'` | the profile's `VICTORY_CARD_AWAKE=1` (a compute job kept running on a second queue) on and off by turns of 20 s (`host/awake.rs`); trustno1-coder `42c064de` (#771) measured it slower in the game (RTX 4070 Ti SUPER: 17.4 fps on, 19.0 off; the card's work 42.1 against 37.8 ms) and turned it off. Ten minutes standing still; the frame lines grouped by the last `kept awake, by turns` line |
+| 67 | T12 | `scripts\launcher.ps1 -NoGui -Exe C:\Games\CTA6-CL\game_scarlett_master.exe -Console series-s -RayTracing:$false -Resolution auto -RenderScale auto -DlssPreset default -FpsCap title -Extra 'VICTORY_AB=10,VICTORY_UP_QUEUE'` | the preludes' copies up on a copy queue of their own, on and off every 10 s; ten minutes standing still, `ab-summary.ps1` (a gain holds when grouped and paired medians agree); picture check (textures and copies right in both phases) |
 
 Run 58 (done as 58b): stand still at the usual place for five minutes (note the time); read private and RAM free against run 57
 (22.94 GB, standing from 23:29:16), `host lists alive`, the line `submissions with a copy at its place in the
@@ -303,6 +315,7 @@ what they keep or free stays across phases.
 | T21 | picture | `-Console series-x` (drawn at 1920x1080) with DLSS | closer to the Series X (B14) | the shots; the frame and the card's memory | card time and memory |
 | T22 | picture | `-Extra 'VICTORY_AMBIENT=1'`, then `0.6`, against the profile's 0.8 | how bright the stand-in for the title's light is, until B10 holds | shots (3) and (6) | none |
 | T23 | picture | `-RayTracing` (`VICTORY_BVH_BUILDER=1`) | the title's own light, reflections and shadows (B10); every builder pipeline is made on this card (checked offline) | shots (3), (4), (6); `dropped ... a stage of the ray-tracing structure builder` goes to 0; the warning `the ray-tracing structure builder rests`; the card's time | slower (a third on AMD); a device loss is possible (B10) |
+| T25 | RAM | `-WindowKb 1024 -WindowTails -Extra 'VICTORY_PRELUDE_POOL=1; VICTORY_ALLOCATOR_TRIM=1; VICTORY_SHARED_REST_MS=1000; VICTORY_D3D12_DRED=faults; VICTORY_MEMORY_MAP=6'` | the research of 2026-11-29 (C6): preludes pooled, allocators taken anew every 30 s, T4, T5 and T3 at once; the map every 30 s for the five 1 GiB blocks | against run 66 standing still: private, in memory, the map's write-combined and 64 MB groups, windows, `memory, command memory`; when the 1 GiB blocks appear; the frame; textures late; the picture | five changes in one run: a fault or a slower frame is not pinned on one (then one at a time) |
 | T24 | picture | the reflection stand-in's switch, once B11 is ported (named `..._AMBIENT_SPECULAR=<share>[,<sky>]` in trustno1's tree) | the sky's light in reflections where rays miss (B11) | eyes, floors, windows on shots (1) and (6) | off by default there |
 
 ### 2.4 The picture: as close to the console's as possible
@@ -408,6 +421,22 @@ the program fast (a wave64 meeting without spinning) is the real fix. **Measured
 alternating): 85.1 ms median with it, 79.4 without, the sides not overlapping; decals as always in every run of six
 minutes or so. `VICTORY_SKIP_PIPELINES=02384a60fda6f2d0` is in the NVIDIA profile since 2026-11-29 (diagnostics
 builds, which `play-logged.ps1` runs). Still open: decals over a long session, and release builds (trustno1's switch).
+**Ranked again** without it (run 65, section 4): on top the tree culling (`InstanceCulling:CS_Tree_BatchCull`, 4.5 ms
+standing still in two dispatches, exact in its translation), then the light probes and screen probes (1.7 to 2.5 ms
+each). Larger than any of them is the card's time that is not the title's commands: some 21.5 ms a frame in the
+title's lists beside their noted commands, 9.2 ms of preludes, 2.2 ms of compares. **What the 21.5 ms is** (read in
+the code, 2026-11-29): a list's noted time runs from the stamp before its first noted command to the stamp in
+`HostList::close`, so barriers and commands of ours between noted ones are already in the noted commands' times; the
+rest is a list's time from `ExecuteCommandLists` on the CPU to the thread waking on the signal outside those stamps:
+the sending, the card starting a list on its own (a timing run sends each list alone onto an idle card), what is
+recorded before the first noted command, the signal and the wake. Bounded by a normal run: there the card is busy
+the whole frame (runs 63 and 64: something of ours always queued), 79 to 80 ms without the defragmentation, of which
+the title's commands take some 62: so all of the card's time outside them is at most 18 ms in a normal run against
+33 in the timing run, and at least some 15 ms of it is the timing's own. **The preludes are real work**: they bring
+the changed ranges of copies up from the PC's memory before a submission's lists (`preparing: copies` 44 MB a
+frame, run 64), PCIe-bound, while the drawing queue does nothing else. That is what T12 (`VICTORY_UP_QUEUE`,
+`host/upq.rs`) moves to a copy queue of its own, and it counts now that the card sets the frame: **next run (66): T12
+as an A/B run**.
 
 ### A4: The submitting thread
 With DLSS it worked 51 to 54 ms a frame and waited about 0 ms (runs 38 to 42); run 45 (not a timing run) waited
@@ -652,6 +681,48 @@ Where the memory is: section 1. What was weighed:
   there), `0039` ReBAR copies.
 - **Next code**: a texture's lower levels instead of none when the card runs short (kelvaroq `0054`, fxceless
   `2eade68`); preludes from a pool, once a run says how many are in flight.
+- **Research of 2026-11-29** (run 66's memory lines and map, standing still; the other forks; online). Private
+  24.5 GB, 22.9 GB in memory, 3.9 GB of the PC free. The map: other private allocations of 1 MB and more 7,794 MB
+  (7,682 in memory), of them **five of exactly 1,024 MB, 4,126 MB, all in memory**, at host addresses (not the
+  title's: `xmem` keeps its allocations below 1 TiB) and not our own heap (1,519 MB in all): whose is still open;
+  `VICTORY_MEMORY_MAP=6` in run 67 walks the map every 30 s, so the time they appear names their owner (the
+  device, Streamline, the title's start, the world). Write-combined 8,839 MB committed (2,777 in memory): 60 of
+  64 MB, 99 of 32 MB, one of 512 MB; 4.7 MB a host list alive, as in run 45. Windows 2,651 MB in memory, the
+  title's heaps 1,912, views of its pages 3,536, process heap segments 1,572, the shared pool's 24 blocks of 64 MB
+  (1.5 GB committed for 579 MB of pieces held), files and mappings 2,745.
+  - Online: a command allocator never shrinks; `Reset` keeps its room for reuse and only its release gives it back
+    ([ID3D12CommandAllocator::Reset](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12commandallocator-reset),
+    [gamedev.net](https://gamedev.net/forums/topic/673336-dx12-m_commandallocator-62reset-is-necessary-every-frame/));
+    the advice is to pool allocators by size and to recreate one after a spike, not to keep one per list
+    ([recording command lists](https://learn.microsoft.com/en-us/windows/win32/direct3d12/recording-command-lists-and-bundles);
+    OpenJDK went back to one allocator a frame for the same reason,
+    [JDK-8374900](https://bugs.openjdk.org/browse/JDK-8374900)). Memory the card uses can count in a process's
+    private bytes with its working set barely moving
+    ([NVIDIA forum](https://forums.developer.nvidia.com/t/rtx-spark-on-windows-cuda-allocations-consume-system-commit-even-with-96-gib-dedicated-gpu-memory/386453)).
+  - **skornuta/victory-memory-stack** (taken into trustno1-coder's tree, `64d4931b`, `63b902fe`: on by default
+    there): with all of it on, private commit 26.0 to 20.3-20.6 GB and the working set 15.1 to 12.85 GB (RTX 5080,
+    Series X at 4K, three minutes in). Its parts for the PC's memory: each command allocator taken anew every 30 s,
+    preludes shared from one pool (about 0.85 MB a list on NVIDIA), indirect budgets packed into one buffer,
+    refreshes compared through 1 MiB pieces (some 270 MB of compare buffers). For the card: slot eviction, the
+    shaders' own feedback of what they read, texture detiling on the card.
+  - Built here from that (off by default, `host.rs`): `VICTORY_PRELUDE_POOL=1` (a list takes its prelude from a
+    pool when it first needs one and gives it back at its reset; at most 256 spares kept) and
+    `VICTORY_ALLOCATOR_TRIM=1` (`VICTORY_ALLOCATOR_TRIM_S`, 30: a host list's allocator at its reset, a prelude's
+    before it records again, taken anew once that old). The memory line `memory, command memory` counts both.
+  - Already here and never run: T4 (the shared pool's rest 1 s: some 640 MB of pieces rest at 2.5 s) and T5
+    (the window grid 1 MiB, tails cut at the ask: 2,028 MB of windows are of asks without a length). Measured
+    before: T3 (`VICTORY_D3D12_DRED=faults`, 0.2-0.3 GB of our heap).
+  - Not for the PC's memory: foxhound's write-combined switches (fewer compares, or a copy in the card's memory
+    through the bar, which an 8 GB card has no room for), its lazy views (mapping calls, not memory: views of
+    the same pages take no more RAM). Not ported: the memory stack's card side (VRAM), compare pieces (our compare
+    buffers are another code; look first).
+  - **Run 67 tests them together** (the user's choice: one run at the end): T25. **Result**: private -2.4 GB
+    (23.97 to 21.56), commit -3.3 GB, the working set -2.3 GB, the PC's free memory +2.3 GB, the frame no
+    slower (75.6 against 77.7 ms). By the map the most came from the windows (-0.5 GB of host copies, though
+    finer windows copy 759 MB twice), the command memory (-0.5 GB write-combined) and the 1 GiB blocks
+    (-0.8 GB committed: whose, and whether the allocators' trim did that, is open); the shared pool grew (the
+    1 MiB windows are cut from it). Next: the picture (the user), then the profile; the 1 GiB blocks' owner
+    (they come with the title's loading, run 67); the 32 MB blocks; windows without the double copies.
 
 ### D1: The measuring protocol
 Rules 5 and 6; A/B runs (section 2.3).
@@ -729,6 +800,9 @@ The full table of runs 1 to 44 is in `git show 2283c5a:docs/PLAN-NVIDIA.md` (sec
 | 62 | `2026-11-29_00-46-54` | A3 series, the defragmentation **on**; standing still from 00:49:34 | **84.6 ms** (57: 85.1), p95 91.2 | the side with it so far 85.1 and 84.6, the side without 79.4 and 83.1. Private 23.18 GB |
 | 63 | `2026-11-29_00-53-37` | A3 series, the defragmentation **left out**; standing still 00:56:30 to 01:01:30 | **79.3 ms** (run 62 to 00:53:20: 83.5), p95 87.5 | the side without: 79.4, 83.1, 79.3; with: 85.1, 83.5 (run 62 measured to the end of its standing still). Private 23.82 GB |
 | 64 | `2026-11-29_01-13-40` | A3 series, the defragmentation **on**; standing still 01:16:04 to 01:21:04 | **85.5 ms** (63: 79.3), p95 92.7 (87.5) | **the sides do not overlap**: with it 85.1, 83.5, 85.5 (median 85.1); without 79.4, 83.1, 79.3 (median 79.4): about 5.7 ms a frame (7 %) faster without, though 61 and 62 lie only 0.4 ms apart. The card still 99 % busy; the submitting thread waits on it 7.2 ms a frame (63: 0.8, 60b: 0.9), the defragmentation's card time. Private 23.20 GB |
+| 65 | `2026-11-29_01-27-37` | A3 timing again with the profile (the defragmentation left out by it): `-Extra 'VICTORY_GPU_TIMING=1; VICTORY_D3D12_DRED=1'`; standing still 01:30:13 to 01:31:15 (11 frame lines, 34 in the world) | 178 to 185 ms (timing run, not a frame-rate figure) | **the defragmentation is gone from the ranking**: the profile's skip works. The card's time by list 92 to 97 ms a frame in 283 lists (the title's 81 to 86, its noted commands 61 to 63); not comparable with run 59's 73 to 91 (a minute walking in, another scene). Standing still, per frame (names from `translate --list` of `shaders.rpf`): `55679a0547649d0b` `InstanceCulling:CS_Tree_BatchCull`, **4.48 ms in two dispatches** (up to 7.18; over all world lines 3.22; run 59 1.11 in about one: the scene's trees); `14264103296aa43a` `indirect_light_probes:CS_Primary_RegisterAllocationRequests` 2.51 (59: 2.60); `f22a76fcb967ee59` (indirect) `indirect_diffuse_lighting:CS_ScreenProbes_TraceRays_RayBinning_BVH_Mixed_ShaderBinning_WithFar` 1.88 (3.20); `cb6adcc6da2613ff` `indirect_diffuse_lighting:CS_ScreenProbes_EvaluateRayRequests_RayBinning` 1.68 (2.21); alias copies 1.54 in 77; `5cf00dc39042edaf` `shadowmask:CS_GenerateShadowMasks_Checkerboard_NoHair` 1.14; `919bafe017d59512` (indirect) `scattering_transmittance_system:CS_Gather_Classified_11` 1.10; `17af15c4015cb4b6` `InstanceCulling:CS_Prop_BatchCull` 1.06 in two; one indirect draw (`e732a8b4bea4c0dd`, `456f02b52910aabc`) 1.05; `mesh db875f50a166bd91` 1.00 in 363. No pass now near the defragmentation's 8.5. **Offline** (`VICTORY_TRANSLATE_ONLY`, `VICTORY_WAVE_WHY=1`, `VICTORY_HOST_WAVE=32`): the tree culling is a wave64 program (LDS in a group of 64, `v_mbcnt`, `v_readlane`, a mask as data) translated as local waves, the allocation idiom, without early-outs: exact, no meetings, no spinning, so no sign its time is the translation's (sley's `3c1f8bd` widens it instead, with barriers); the probes' pass is plain 32-lane (without skips). **Larger than any pass: the card's time that is not the title's commands**, per frame: in the title's lists 21.5 ms besides their noted commands (what of ours is recorded among them, barriers, the sending), preludes 9.2 ms in 59 lists (refreshes of copies), compares 2.2 ms; but the least a list took was 43 us (12.2 ms a frame at that for every list), so part of it may be the timing's own cost of running each list alone. Run 59 the same (19 to 24, 7 to 10, 2.3) |
+| 66 | `2026-11-29_01-47-46` | `VICTORY_CARD_AWAKE=turns` (20 s on, 20 s off; trustno1-coder `42c064de`); standing still 01:50:08 to 02:00:08 | 77.3 ms over the window (OFF 76.5, ON 78.2) | frame lines grouped by phase (a line counts when its five seconds lie in one phase; `scripts\turns-summary.ps1 <run> -From -To`, local times). **Whole window**: OFF 76.5 ms median against ON 78.2 (43 and 41 lines); paired, each phase against its two neighbours, ON slower by 2.3 ms, OFF faster in 20 of 29. **But the halves differ**: the first five minutes ON faster (77.8 against 79.6; paired -2.5, OFF faster in 5 of 14), the card with gaps (idle 2.1 ms a frame OFF, 1.2 ON; preparing 40 to 50 ms, the process at 69 % CPU, textures still coming); the second five ON slower (78.6 against 75.8; paired +3.5, **OFF faster in all 14**), the card without gaps (idle 1.0 and 0.9 ms) and the submitting thread waiting on it 3.9 ms OFF against 4.3 ON. Reading: the compute job fills the card's gaps and keeps its clocks up while there are gaps, and takes card time once there are none (as on the 4070 Ti SUPER). Still standing after the window (02:00:08 to 02:02:30): OFF 76.1, ON 78.5, but paired 0.0 over 6 phases (OFF faster in 3). One A/B run, the halves of opposite sign: no claim yet (rule: a second A/B run confirms). The title quit cleanly (exit 0). **Taken as trustno1-coder did** (the user's choice, without a second run): `VICTORY_CARD_AWAKE` no longer set by `play.ps1` and `play-logged.ps1`; `-Extra 'VICTORY_CARD_AWAKE=1'` turns it on |
+| 67 | `2026-11-29_02-24-59` | T25, the RAM research in one run: `VICTORY_PRELUDE_POOL=1; VICTORY_ALLOCATOR_TRIM=1; VICTORY_SHARED_REST_MS=1000; VICTORY_D3D12_DRED=faults; VICTORY_MEMORY_MAP=6`, `-WindowKb 1024 -WindowTails`; standing still 02:27:27 to 02:37:27 | **75.6 ms** (66: 77.7), p95 84.6 (87.8) | **private 21.56 GB against 23.97 (-2.4 GB), commit 36.8 against 40.1 (-3.3), the PC's free memory 6.15 against 3.87 GB (+2.3), the working set 20.6 against 22.9 GB**; the card 6,649 against 6,881 MB. The map against run 66's (in memory, MB): windows of 4 MiB 2,651 to 142 (the host copies of title memory 3,702 to 3,201, windows 3,084 to 2,581 over 1,822 MB of title memory: finer windows overlap, 759 MB copied twice); write-combined 2,777 to 2,312 (committed 8,839 to 8,312); the five 1 GiB blocks committed 4,126 to 3,306; process heap segments 1,572 to 1,414; under 1 MB 230 to 1; the shared pool 25 to 47 blocks of 64 MB (windows of 1 MiB are cut from it now: 2.1 GB of pieces held, 0.58 in run 66) and 13 to 86 blocks of 32 MB (whose: not known yet). `memory, command memory`: 180,640 preludes taken again from the pool, 49 spare; allocators taken anew 11,035 of lists, 2,458 of preludes. **The five 1 GiB blocks** appear with the title's loading: three 40 s after the start (loading screen, 2.2 GB committed), four at 72 s, five on entering the world, then growing with the streaming (3.4 GB): not the device's or Streamline's at their start. Textures let go 284 a minute (81), made again 6 (4), shown after waiting 1.69 s (1.84). New once: `a placeholder of the title's was filled with nobody telling` (last seen 2026-11-27). The title quit cleanly (exit 0). Five changes at once: the share of each is the map's, not proven. **The picture fine (the user): all five in the NVIDIA profile** (`play-logged.ps1`) |
 
 ---
 
