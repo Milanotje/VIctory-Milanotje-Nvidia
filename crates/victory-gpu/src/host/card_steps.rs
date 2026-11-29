@@ -86,9 +86,10 @@ pub(super) fn stage() -> u32 {
 /// Whether a copy at its place in a list ([`place`]) is only in the way of
 /// what is done on the card in front of the lists if that stands behind it in
 /// them (`VICTORY_PLACED_ORDER=1`; off: wherever it stands), and a
-/// submission where it does is cut behind the copy's list ([`cut_for`]). Off:
-/// the case did not come up once in runs submit-1 to submit-3, so it has only
-/// its tests behind it.
+/// submission where it does is cut behind the copy's list ([`cut_for`]). Off
+/// by default; on in the NVIDIA profile since run 57, where 0.1 to 0.3
+/// submissions a frame were cut and two fills of constants stopped waiting
+/// for flights (plan A4).
 ///
 /// The fills of constant buffers read the title's ring (7,500 a frame in the
 /// opening), and one copy of a few hundred bytes a frame writes into it at its
@@ -479,7 +480,51 @@ pub(super) fn cut_for(runs: &[&HostList]) -> Option<usize> {
     let (placed, reader) = behind?;
     let place = |i: usize| runs.iter().position(|l| std::ptr::from_ref::<HostList>(l) as usize == steps[i].0);
     let cut = place(placed)? + 1;
-    (place(reader)? >= cut).then_some(cut)
+    let cuts = place(reader)? >= cut;
+    // Whether a cut between lists can help at all (run 50: no gain).
+    CUTS[usize::from(!cuts)].fetch_add(1, Ordering::Relaxed);
+    cuts.then_some(cut)
+}
+
+/// Since the last frame-rate line: submissions [`cut_for`] cut, and those it
+/// could not, the step in the way of the copy at its place being in that
+/// copy's own list.
+static CUTS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// Diagnostics (A4), since the last frame-rate line: submissions refused for
+/// [`BEHIND_PLACED`] where what is in the way of the copy at its place
+/// stands only ahead of it; behind it a fill through a slot, a fill into a
+/// buffer, a buffer copy; of those behind it, in the copy's own list, and
+/// asked for (it waits for flights itself); its list named ahead of the
+/// copy's list too, and named twice in the submission.
+#[cfg(feature = "diagnostics")]
+static IN_THE_WAY: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+
+#[cfg(feature = "diagnostics")]
+fn in_the_way(does: &[Does], steps: &[(usize, usize)], runs: &[&HostList], behind: Option<(usize, usize)>) {
+    let n = |i: usize| IN_THE_WAY[i].fetch_add(1, Ordering::Relaxed);
+    let Some((p, i)) = behind else {
+        n(0);
+        return;
+    };
+    match does[i] {
+        Does::Fill { .. } if matches!(fill_to(runs, steps[i]), Some(FillTo::Slot(..))) => n(1),
+        Does::Fill { .. } => n(2),
+        _ => n(3),
+    };
+    if steps[p].0 == steps[i].0 {
+        n(4);
+    }
+    if matches!(does[i], Does::Copy { asked: true, .. } | Does::Fill { asked: true, .. }) {
+        n(5);
+    }
+    let named = |list: usize| runs.iter().position(|l| std::ptr::from_ref::<HostList>(l) as usize == list);
+    if named(steps[i].0) < named(steps[p].0) {
+        n(6);
+    }
+    if runs.iter().filter(|l| std::ptr::from_ref::<HostList>(l) as usize == steps[i].0).count() > 1 {
+        n(7);
+    }
 }
 
 /// Whether every page of `[from, to)` can be read (through the kernel:
@@ -686,7 +731,13 @@ impl Host {
     fn take_steps(&self, written: &[(usize, usize)], runs: &[&HostList]) -> Result<Option<Taken>, &'static str> {
         let mut spent = crate::timeline::span("steps on the card: chosen");
         let (does, steps) = does_of(written, runs);
-        let chosen = plan(&does, stage(), placed_order(), &mut None)?;
+        let mut behind = None;
+        let chosen = plan(&does, stage(), placed_order(), &mut behind);
+        #[cfg(feature = "diagnostics")]
+        if chosen == Err(BEHIND_PLACED) {
+            in_the_way(&does, &steps, runs, behind);
+        }
+        let chosen = chosen?;
         if chosen.is_empty() {
             return Ok(None);
         }
@@ -912,6 +963,31 @@ pub(super) fn log(frames: f64) {
     );
     #[cfg(feature = "diagnostics")]
     {
+        let c: Vec<f64> = CUTS.iter().map(|c| c.swap(0, Ordering::Relaxed) as f64 / frames).collect();
+        if c.iter().any(|&n| n > 0.0) {
+            tracing::info!(
+                "submissions with a copy at its place in the way (VICTORY_PLACED_ORDER), per frame: {:.2} cut behind its list, \
+                 {:.2} not, the step in its way being in the same list",
+                c[0],
+                c[1]
+            );
+        }
+        let w: Vec<f64> = IN_THE_WAY.iter().map(|c| c.swap(0, Ordering::Relaxed) as f64 / frames).collect();
+        if w.iter().any(|&n| n > 0.0) {
+            tracing::info!(
+                "refused for a copy at its place (A4), per frame: {:.2} in its way only ahead of it; behind it {:.2} a fill \
+                 through a slot, {:.2} a fill into a buffer, {:.2} a buffer copy; of those {:.2} in its own list, {:.2} waiting \
+                 for flights itself, {:.2} its list named ahead of the copy's too, {:.2} its list named twice",
+                w[0],
+                w[1],
+                w[2],
+                w[3],
+                w[4],
+                w[5],
+                w[6],
+                w[7]
+            );
+        }
         let r: Vec<f64> = place::READERS.iter().map(|r| r.swap(0, Ordering::Relaxed) as f64 / frames).collect();
         if r.iter().any(|&n| n > 0.0) {
             tracing::info!(

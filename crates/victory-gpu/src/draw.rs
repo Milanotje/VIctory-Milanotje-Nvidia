@@ -3647,6 +3647,13 @@ impl State {
                                 None => crate::port_cbv::copied(true),
                             }
                         }
+                        // Behind a copy at its place in the list that wrote
+                        // it: read on the card at this place.
+                        if let Some(buffer) = list.place_constants(address as usize, size as usize) {
+                            // SAFETY: a live buffer.
+                            host.constant_at(index, &buffer, unsafe { buffer.GetGPUVirtualAddress() }, size);
+                            continue;
+                        }
                         let Some((buffer, gpu, to)) = list.scratch_held(u64::from(size)) else {
                             host.make_null(index);
                             continue;

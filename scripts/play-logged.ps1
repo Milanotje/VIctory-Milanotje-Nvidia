@@ -102,6 +102,11 @@ if (-not $NoCardProfile -and $cardName -match 'NVIDIA') {
     # upscaler, 94.3 -> 86.6 ms median, p95 about 101 -> 93; no textures let go; the hair much cleaner than
     # with either FSR. On when NVIDIA's Streamline files are in -StreamlineDir (-NoDlss: off).
     if (-not $NoDlss -and (Test-Path (Join-Path $StreamlineDir 'sl.interposer.dll'))) { $Dlss = $true }
+    # Run 57 against run 53 (one run, standing still): a submission is cut behind the list whose copy at its
+    # place writes what a constant buffer of a later list reads, and the card fills that in front of the rest
+    # (plan A4). The two fills no longer wait for flights (25-45 ms a frame before), the submitting thread
+    # works 45 instead of 69 ms; the frame the same (85.3 against 84.3 ms, the card sets it), p95 105 -> 93.
+    $cardProfile.VICTORY_PLACED_ORDER = '1'
 }
 foreach ($k in $cardProfile.Keys) { $settings[$k] = $cardProfile[$k] }
 if ($CaptureWorld) { $settings.VICTORY_CAPTURE_WORLD = '1' }

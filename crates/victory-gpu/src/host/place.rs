@@ -47,8 +47,9 @@ pub(super) fn on() -> bool {
 const MOST: usize = 8 << 20;
 
 /// Since the last frame-rate line: copies at their place, their bytes, those
-/// out of a host copy, and texture copies out of one.
-pub(super) static STATS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+/// out of a host copy, texture copies out of one, and constant buffers read
+/// at their place ([`HostList::place_constants`]).
+pub(super) static STATS: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
 
 /// What the CPU does at submission for a copy at its place in a list.
 pub(super) struct Placed {
@@ -317,6 +318,55 @@ impl HostList {
             self.list.ResourceBarrier(&[transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
             wait_for_all(host, &self.list);
         }
+        Some(between)
+    }
+
+    /// For a constant buffer view of `[src, src + len)`: a buffer, readable
+    /// as constants and by shaders, that holds those bytes at this place of
+    /// the list, where a copy at its place earlier in the list wrote into
+    /// them (`VICTORY_CONSTANTS_IN_PLACE`, on by default; `0`: off). `None`
+    /// otherwise: the fill at submission reads title memory, as before.
+    ///
+    /// Why (plan A4): such a fill read the copy's bytes in title memory, so
+    /// with an earlier flight's copy there in the air it waited for it, and
+    /// the card could not do it in front of the lists either, as it stands
+    /// behind the copy ([`super::card_steps`], `BEHIND_PLACED`), nor could a
+    /// cut help: both are in one list. About 9 a frame (runs 54 to 57); those
+    /// in a later list than the copy's are cut (`VICTORY_PLACED_ORDER`). Taken
+    /// out for runs 58b and 60, two fills of 176 and 240 bytes waited 20 to
+    /// 40 ms a frame again.
+    pub(crate) fn place_constants(&self, src: usize, len: usize) -> Option<ID3D12Resource> {
+        static ON: OnceLock<bool> = OnceLock::new();
+        let asked = *ON.get_or_init(|| std::env::var_os("VICTORY_CONSTANTS_IN_PLACE").is_none_or(|v| v != "0"));
+        #[cfg(feature = "diagnostics")]
+        let asked = crate::ab::pick("VICTORY_CONSTANTS_IN_PLACE").unwrap_or(asked);
+        if !on() || !asked {
+            return None;
+        }
+        let shadow = self.deferred().copies.iter().rev().find_map(|step| match step {
+            Step::Placed(p) if p.dst < src + len && src < p.dst + p.len => Some(p.shadow.clone()),
+            _ => None,
+        })?;
+        let (start, bytes) = shadow.span();
+        if (src as u64) < start || (src + len) as u64 > start + bytes {
+            return None;
+        }
+        let host = host()?;
+        let between = self.between(host, len as u64)?;
+        // What the title's CPU wrote of it outside the copy goes first.
+        shadow.refresh(self, src as u64, len as u64);
+        let read = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER
+            | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+            | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        // SAFETY: an open list; live buffers (the list holds both), ranges
+        // inside them.
+        unsafe {
+            wait_for_all(host, &self.list);
+            self.list.CopyBufferRegion(&between, 0, &shadow.buffer, shadow.offset(src as u64), len as u64);
+            self.list.ResourceBarrier(&[transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, read)]);
+            wait_for_all(host, &self.list);
+        }
+        STATS[4].fetch_add(1, Ordering::Relaxed);
         Some(between)
     }
 

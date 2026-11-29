@@ -80,7 +80,7 @@ remembered choices (none are remembered now: `%LOCALAPPDATA%\victory\launcher.js
 on the command line; `-PrintCommand` only shows what it would run. It starts `scripts\play-logged.ps1`, which still
 works alone (`-More @{NAME='value'}`). The NVIDIA profile in `play-logged.ps1`: `VICTORY_SHARED_POOL=1`,
 `VICTORY_PIPELINE_SLOW_WORKERS=5`, `VICTORY_CARD_ROOM_FOR_TARGETS_MB=1900`, `VICTORY_CARD_BUFFERS_MIN_MB=1`,
-`VICTORY_TEXTURE_MAX=512`, `VICTORY_TEXTURE_LOOK_MS=500`, DLSS when NVIDIA's Streamline files are in
+`VICTORY_TEXTURE_MAX=512`, `VICTORY_TEXTURE_LOOK_MS=500`, `VICTORY_PLACED_ORDER=1` (since run 57), DLSS when NVIDIA's Streamline files are in
 `Documents\streamline`, `VICTORY_D3D12_DRED=light`, `VICTORY_AMBIENT=0.8`; every run also gets `VICTORY_ASK_DIR`
 (`<run>\ask`) and `VICTORY_CAPTURE_TRIGGER=1`; `victory warm --used` runs before each start. The launcher adds
 `VICTORY_VRAM_HEADROOM_MB=512`.
@@ -158,7 +158,8 @@ The session follows it:
 ### What did not help (do not try again without a new reason)
 
 `VICTORY_LEVELS_ON_DEMAND=1` (the card far over budget), `VICTORY_TEXTURE_ROOM_PERCENT=80` (black rooms),
-`VICTORY_SUBMIT_FRAMES=2`, `VICTORY_PLACED_ORDER=1` (more glitches), `VICTORY_CARD_BUFFERS_MB=1300` with
+`VICTORY_SUBMIT_FRAMES=2`, `VICTORY_PLACED_ORDER=1` (more glitches then; run 57: none, and it solves A4),
+`VICTORY_CARD_BUFFERS_MB=1300` with
 `VICTORY_CARD_WINDOWS_MB=650` (183 textures a minute let go), the host FidelityFX upscaler (A1: faster, picture
 soft with artefacts), `VICTORY_SKIP_PIPELINES=c720c39d47924869` (diagnostic only). Offline: normalising the
 pipeline state fields D3D12 ignores (7 of 88,594 pipelines merge, E), kelvaroq's `0033` and one case of `0047` for
@@ -200,13 +201,14 @@ Tests and the asset policy pass. **On by default**, so run 46 (T1) runs all of t
 | A refused wave64 program names the instruction | `victory-shader` `emit/mod.rs` `say_lane_refusal` | diagnostics builds | `compute wave operation at ...` |
 | Heap profile by call site; growth line with handles; `memory, placed views` | `copystat.rs` | `VICTORY_ALLOC_SITES=1` for the profile | names what still grows |
 | The launcher; `watch-run.ps1 -LiveSeconds`, `-Replay`; `ab-summary.ps1` | `scripts/` | | section 0, 2.3 |
+| A4: constant buffers behind a copy at its place read on the card at their place (on), and cuts behind the copy's list (the NVIDIA profile) | `host/place.rs` `place_constants`, `draw.rs`; `scripts/play-logged.ps1`, `host/card_steps.rs` `cut_for` | `VICTORY_CONSTANTS_IN_PLACE=0`, `-Extra 'VICTORY_PLACED_ORDER=0'` undo them | the two fills (`+0xb0`, `+0xf0`) no longer wait for flights; the line `refused for a copy at its place (A4)` (diagnostics) names what is in the way when one is refused |
 
 **Off by default**, for runs of their own (section 2.3):
 
 | What | Where | Switch | Expect |
 |---|---|---|---|
 | Host lists fitted to recordings: a recording takes the idle list whose allocator has its room already | `list.rs` `fit`, `fresh_list`; `list/thin.rs` `back_list`; `host/rec.rs` `uses`, `room` | `VICTORY_LIST_FIT=1` | RAM and commit: the write-combined blocks (C6) |
-| A recording's list of ours goes back once its submission took what it recorded | `list/thin.rs` `Recording::sent`; `queue/behind.rs` `unfold` | `VICTORY_THIN_BACK_EARLY=1` | fewer host lists alive (run 45: 2,046) |
+| A recording's list of ours goes back once its submission took what it recorded | `list/thin.rs` `Recording::sent`; `queue/behind.rs` `unfold` | `VICTORY_THIN_BACK_EARLY=1` | fewer host lists alive (run 45: 2,046). Run 58b: no RAM gain beside `PLACED_ORDER`: keep it off |
 | Shared buffers' pieces rest shorter | `pool.rs` `shared_rest` | `VICTORY_SHARED_REST_MS` (2,500) | at 1,000 about 380 MB less held by the shared pool |
 
 ---
@@ -215,22 +217,22 @@ Tests and the asset policy pass. **On by default**, so run 46 (T1) runs all of t
 
 ### 2.1 The next runs
 
+Runs 46 to 63 are done (section 4). Next, in order:
+
 | Run | Test | Start it with | For |
 |---|---|---|---|
-| **46** | **T1** | `scripts\launcher.ps1 -NoGui -Exe C:\Games\CTA6-CL\game_scarlett_master.exe` | everything built that is on by default (section 1), against run 45; and the first pictures of the six shots (2.4) |
-| 47 | T23 | the same with `-RayTracing` | the title's own ray-traced light (B10): the biggest step towards the console's picture |
-| 48 | T2 | `-Extra 'VICTORY_LIST_FIT=1; VICTORY_THIN_BACK_EARLY=1'` | the write-combined memory and the host lists (C6) |
-| 49 | T3 | `-Extra 'VICTORY_D3D12_DRED=faults'` | breadcrumbs' memory and cost (C6) |
-| 50 | T8 | `-Extra 'VICTORY_AB=10,VICTORY_FILL_TITLE'` | the 36 ms a frame waiting for flights (A4) |
+| ~~58b~~ | C6 + A4 | done (section 4): `THIN_BACK_EARLY` stays off |
+| ~~59~~ | A3 | done (section 4): the passes ranked; `compute 02384a60fda6f2d0` is the decal heap's defragmentation |
+| ~~61~~ | A3 | done (section 4): leaving the defragmentation out, about 2 to 6 ms, not proven; the picture fine |
+| ~~62~~ | A3, with | `scripts\launcher.ps1 -NoGui -Exe C:\Games\CTA6-CL\game_scarlett_master.exe -Console series-s -RayTracing:$false -Resolution auto -RenderScale auto -DlssPreset default -FpsCap title` | the decal defragmentation **on** (as run 57): the second run of that side |
+| ~~63~~ | A3, without | `scripts\launcher.ps1 -NoGui -Exe C:\Games\CTA6-CL\game_scarlett_master.exe -Console series-s -RayTracing:$false -Resolution auto -RenderScale auto -DlssPreset default -FpsCap title -Extra 'VICTORY_SKIP_PIPELINES=02384a60fda6f2d0'` | **left out**: the third of that side (60b, 61) |
+| **64** | A3, with | as run 62 | **on**: the third of that side (57, 62). Then the medians of the six standing windows: a speed claim if the sides do not overlap |
 
-Run 46 in detail: the user goes to the first place after the intro and stands still for ten minutes; the session
-asks `scripts\ask.ps1 memory` after two and after nine minutes, and `scripts\ask.ps1 profile 20` once in between
-(E5). Read: private and working set and their growth, the write-combined bytes, `host lists alive` (run 45: 2,046),
-`host lists idle now ... let go`, `lists of ours waiting ... let go`, `shared` on `host pipelines all made`,
-`new host lists ... left open per frame`, the card in use and `video memory` (headroom), textures let go and late,
-the frame against runs 38 to 42 (DLSS, the same build otherwise). A picture check (rule 7) and the six shots.
-If something breaks: `VICTORY_LIST_IDLE_MS=0`, `VICTORY_FRESH_OPEN=0` and `VICTORY_PIPELINE_SHARE=0` take the
-three riskiest back one by one.
+Run 58 (done as 58b): stand still at the usual place for five minutes (note the time); read private and RAM free against run 57
+(22.94 GB, standing from 23:29:16), `host lists alive`, the line `submissions with a copy at its place in the
+way` (cut, none refused) and the `waited for flights` lines (no `+0xb0`, `+0xf0`), textures after waiting
+(`compare-runs.ps1`). Run 59: read `the card's time by list` and `the card's time by command (timing run)`; the
+longest passes are A3's targets.
 
 ### 2.2 The tracks
 
@@ -392,7 +394,16 @@ title's upscaler does not run; check in a DLSS run's traffic line whether the co
 
 ### A3: Rank the card's passes by time
 The card's "96 % busy" is time in its queue, not shader saturation. `VICTORY_GPU_TIMING` and the timeline rank the
-passes; pick the next target by measurement. With T23 the trace passes join (B10).
+passes; pick the next target by measurement. With T23 the trace passes join (B10). Run 59 ranked them: one dispatch, `compute 02384a60fda6f2d0`, takes 8.5 ms a frame (up to 13.8) of 45 to 58 ms
+of noted commands; then `f22a76fcb967ee59` (indirect) 3.2, `14264103296aa43a` 2.6, `cb6adcc6da2613ff` 2.2 (section 4).
+**It is the title's `CS_DefragHeap_ComputeRelocations`**, the decal heap's defragmentation (trustno1-coder's
+`672442b`: a wave64 program run on 32-lane host waves that meet by spinning; 11.85 ms a frame there, gameplay 45 -> 51
+ms). trustno1 leaves it out by default (its leave-out switch, `02384a60fda6f2d0,731a39171b568298`, with the heat-haze
+pass), "until it is fast"; nothing newer on GitHub (2026-11-29). Here diagnostics builds can do the same with
+`VICTORY_SKIP_PIPELINES=02384a60fda6f2d0`. Test (run 60): standing still against run 57, and a picture check of
+decals (marks on walls and roads, posters, blood) over some minutes: a heap never defragmented may lose decals
+once it is full. If it holds: take trustno1's leave-out switch (`672442b`, release builds too) into the profile; making
+the program fast (a wave64 meeting without spinning) is the real fix.
 
 ### A4: The submitting thread
 With DLSS it worked 51 to 54 ms a frame and waited about 0 ms (runs 38 to 42); run 45 (not a timing run) waited
@@ -403,6 +414,18 @@ no shader's write landed in its page in the last 600 frames (`host.rs` `fill_is_
 submit-thread patches (trustno1 tree, about 1 ms each): `a7b8667` taken by hand (`VICTORY_FRESH_OPEN`), `19720fe`
 in part (`KeptBatch`); `2ad55e6`, `abf1020`, `4cee21f` apply no more and would be ported by hand. VIctory-Fast's
 O(1) clean-shard skip in `watch.rs` (`79a92c7`) if a profile shows that query.
+
+**Solved (run 57), by two pieces together.** Runs 52 and 53: both fills wait 35 to 45 ms a frame together, refused
+by the card's steps because a copy at its place in the same submission writes what they read. Some 9 a frame stand
+behind the copy **in its own list**: `place_constants` (`host/place.rs`, `VICTORY_CONSTANTS_IN_PLACE`, on) reads
+them on the card at their place, as `place_source` does for textures. The rest, 0.1 to 0.3 a frame, stand in a
+later list (the line `refused for a copy at its place (A4)`, runs 55 and 56): `VICTORY_PLACED_ORDER=1` (the NVIDIA
+profile) cuts the submission behind the copy's list and the card does them in front of the second part
+(`card_steps.rs` `cut_for`). With both (run 57) the waits are gone, the submitting thread 24 ms a frame lighter,
+the frame not faster (the card sets it now: A3). Mistaken at first: `place_constants` was read as never firing
+(run 54's last lines were the loading screen's; in the world it did 9 a frame), taken out after run 57, and the
+waits came back in runs 58b and 60, which were blamed on `THIN_BACK_EARLY` at first; it is back since run 60.
+Left to check: residency and mapping waits rose with the cuts' extra calls (16 ms a second of mapping).
 
 ### A5: DLSS in place of the title's upscaler (done)
 In the profile since run 42 (86.6 against 94.3 ms). The preset: the launcher's `-DlssPreset` (B14).
@@ -685,6 +708,22 @@ The full table of runs 1 to 44 is in `git show 2283c5a:docs/PLAN-NVIDIA.md` (sec
 | 47 | `2026-11-28_20-33-05` | T1 again with the leak fix | 83.9 ms (run 45 81.2; one run, within the spread) | **leak gone**: standing still private +9 to 13 MB a minute over ten minutes (run 46 +90), host lists flat at ~1,930 (run 45 2,046), the 2 GiB block gone; private 23.6 GB median (run 45 24.5), RAM free 2.6 GB (1.8), write-combined 8.6 GB (9.4), card 6.65 GB (7.14), textures let go 261 a minute (1,157), made again 7.5 (7.4). Lists still made and freed ~50 a minute (churn of the 10 s idle rule): try `VICTORY_LIST_IDLE_MS=30000` |
 | 48 | `2026-11-28_20-52-24` | T23: `-RayTracing` (`VICTORY_BVH_BUILDER=1`) | **127-139 ms** standing still (7.2-7.9 fps) | the builder runs whole (0 draws dropped), no device loss; rooms get the title's indirect light (capture frame 1879). Cost: the card 78-90 ms a frame (35 without), and the submitting thread waits 78-93 ms a frame for one 176-byte fill of upload memory (`+0xb0` at `0x97aeff540`, the A4 fill) that the builder's writes now hold back. RAM 27.5 GB private, 0.6-1.0 GB free, 2.6 GB paged out to the page file; write-combined 9.2 GB; the card 6.7 GB. Next: T8 with ray tracing |
 | 49 | `2026-11-28_21-00-22` | T23 + T8: `-RayTracing -Extra 'VICTORY_FILL_TITLE=2'` | 136-155 ms standing still | **the phone's screen showed in the cutscene for the first time** (the user; the capture came too late): ray tracing or `FILL_TITLE=2`, not known which (B1). `FILL_TITLE=2` did not help: the 176-byte fill still waits 78-95 ms a frame, as shaders do write that page every frame (A4: do it on the card instead). Textures late with ray tracing: shown after 3.3 s with their memory there (0.14 s without) and 11.5 s after waiting (1.9 s), 7,414 slots waiting for their memory (~250 without), the card past the texture budget (6,714 of 6,562 MB, 728 passes without room). RAM 27.8 GB private but only 20.0-20.2 GB in memory: ~7.7 GB paged out, the title's heaps among it (4.4 GB, 3.1 without ray tracing); ray tracing costs about +3 GB of RAM (heaps +1.3, 23 more 64 MB blocks +1.5, write-combined +0.4). Ray tracing waits for C6 |
+| 50 | `2026-11-28_21-08-16` | A/B `VICTORY_AB=10,VICTORY_PLACED_ORDER` (no ray tracing) | 85.4 ms | **no gain**: 14 phases a side standing still, median 88.0 off against 85.8 on, paired +0.2 ms, faster in 13 of 27 (`ab-summary.ps1`). The 176-byte fill still waits; it needs code (A4). The title quit cleanly (exit 0); just before, a command queue method not implemented (`slot=0xb8`), likely part of shutting down |
+| 51 | `2026-11-28_21-20-18` | T3: `VICTORY_D3D12_DRED=faults` | 93.2 ms (short run) | **the five 1 GiB blocks stay** (4.3 GB): not the breadcrumbs, the driver's or the runtime's own. Our heap 1,384 MB (1,526 in run 47), process heap segments 1,404 MB (1,608): some 0.2-0.3 GB less, one memory map only. The command queue's `slot=0xb8` again at quitting |
+| 52 | `2026-11-28_21-26-22` | T2 + A4 count: `VICTORY_LIST_FIT=1; VICTORY_THIN_BACK_EARLY=1; VICTORY_PLACED_ORDER=1` | 82.6 ms (run 47 83.9 in the same window; one run) | private **22.82 GB** (23.61), RAM free **4.78 GB** (2.57), textures let go 0.1 a minute (261), write-combined about the same (6.8 GB in the big blocks against 6.9). **But textures later**: shown after waiting 3.0 s (2.2), "memory there to upload" 965 ms (1 ms): one of the two list switches holds texture uploads back (101,296 list exchanges by `LIST_FIT`: the suspect). A4 confirmed: 0.5 submissions a frame with the copy at its place and the step in its way **in the same list**, 0 that a cut could help: the fill must be done on the card at its place in the list. Next: `VICTORY_THIN_BACK_EARLY=1` alone |
+| 53 | `2026-11-28_21-38-53` | `VICTORY_THIN_BACK_EARLY=1` alone | 84.5 ms (83.9) | private 23.26 GB (23.61, -0.35), RAM free 4.49 GB (2.57; partly other programs), textures let go 0 a minute (261), made again 3.5 (7.5); textures after waiting 2.18 s (2.16: run 52's 3.0 s was `LIST_FIT`'s or `PLACED_ORDER`'s), with their memory there 0.32 s (0.12). Host lists ~1,830 |
+| 54 | `2026-11-28_22-47-09` | A4: `VICTORY_AB=10,VICTORY_CONSTANTS_IN_PLACE` | 104.5 ms in the world (203 s, loading mostly; no standing still) | **read wrong at first**: the last lines (the loading screen) said 0.00, but in the world it did 8 to 9 a frame in the phases on (corrected after run 60). The fills `+0xf0` and `+0xb0` still wait 25 to 35 ms a frame, and one of `+0xd0` (`0x9944ffe00`) 9 ms. The refusal does not say the copy stands ahead of the fill: with `PLACED_ORDER` off it refuses wherever the step in its way stands. Built for the next run: the line `refused for a copy at its place (A4)` names what is in the way and where. The title quit cleanly (exit 0) |
+| 55 | `2026-11-28_22-52-51` | the A4 line (plain launcher, 254 s, walking in) | 90.0 ms in the world | **what is in the way is always the waiting fill itself, through a slot, behind the copy, and never in the copy's own list**: a later list of the same submission (about 0.3 a frame; nothing ahead only, no buffer fill, no buffer copy). These are what is left beside `place_constants`, which did some 9 a frame in their own list (corrected after run 60). Guess: the fill's list is named twice, ahead of the copy's list and behind it (`split` then refuses a cut). Built for the next run: two more counts on the line, its list named ahead of the copy's too, and named twice |
+| 56 | `2026-11-28_23-22-03` | the A4 line with the two counts (plain launcher, 187 s) | 112.7 ms in the world | the guess is wrong: the fill's list is **never named twice and never ahead of the copy's list** (0.00 both); it is a later list of the submission, 0.4 to 1.0 a frame. So a cut behind the copy's list should work. (The same-list cases run 52 counted were there, but `place_constants` took them from run 54 on.) Next: one run with `-Extra 'VICTORY_PLACED_ORDER=1'` alone, the cut count and the A4 line side by side |
+| 57 | `2026-11-28_23-25-40` | `VICTORY_PLACED_ORDER=1` alone; standing still from 23:29:16 | **85.3 ms** median (run 53 84.3), p95 **93.1** (105) | **A4 solved**: submissions cut behind the copy's list 0.12 to 0.31 a frame, none refused, no A4 refusal left; the `+0xb0` and `+0xf0` fills wait no more (waiting for flights 0.1 ms a frame; before 25 to 45). The submitting thread works **45.1 ms** a frame (69.1) and waits on the card 10.2 (33.1), the title waits at present 0.5 ms (13.5); but the frame is not faster: the card is 99 % busy, which sets it now (A3). Costs: residency waits 108 a second (29), 45 ms a second (29); mapping waits 106 (7), 16 ms a second (2): the cuts' extra calls. Picture as always (the user): no glitches. Private 22.94 GB (23.26). With `place_constants` in the build (some 9 a frame in their own list); run 52, before it, saw those as "same list". One run: no speed claim |
+| 58 | `2026-11-28_23-50-28` | meant: `VICTORY_THIN_BACK_EARLY=1`; **not valid** | 362 ms (118 s, loading) | the launcher's remembered choices (saved at 23:39, `%LOCALAPPDATA%\victory\launcher.json`) put in Series X, ray tracing, 1920x1080, render scale 0.667, DLSS preset e and a 30 fps cap; `-NoGui` takes them. Private 26.1 GB, 0.43 GB free; stopped. Both runs with these choices (also `2026-11-28_23-39-39`) warn of black frames while starting (frames 1 to 134, no draws): those choices', not the build's. Run it again with the old choices on the command line (section 2.1) |
+| 58b | `2026-11-28_23-52-31` | `VICTORY_THIN_BACK_EARLY=1` with `PLACED_ORDER` (the profile), the old launcher choices; standing still from 23:55:12 | 85.0 ms (run 57 85.1) | **no RAM gain**: private 23.34 GB against 22.99 (run 57; one run each), commit 38.6 against 39.4, write-combined 8.7 GB against 8.0. None cut, 0.3 to 0.56 a frame "same list", the fill behind the copy in its own list (0.33 a frame): **not `THIN_BACK_EARLY`'s doing** (run 60 shows the same without it) but `place_constants` taken out before this run. The `+0xb0` and `+0xf0` fills wait again (25 to 40 ms a frame), the submitting thread 67.8 ms (45); the frame the same (the card sets it). Textures shown after waiting 1.5 s (2.6). `THIN_BACK_EARLY` stays off for want of a RAM gain |
+| 59 | `2026-11-29_00-08-23` | A3: `VICTORY_GPU_TIMING=1; VICTORY_D3D12_DRED=1` (105 s, about a minute in the world: 6 frame lines) | 215 ms (timing run, not a frame-rate figure) | **the card's passes ranked** (each list on its own): the title's lists 70 to 78 ms a frame from sending to signal, their noted commands 45 to 58 ms (dispatches 27 to 32, indirect 13 to 15, mesh 2 to 4). One dispatch stands out: **`compute 02384a60fda6f2d0`, 8.5 ms a frame in one dispatch (up to 13.8)**, about a sixth of the commands' time; then indirect `compute f22a76fcb967ee59` 3.2 (up to 10.7), `compute 14264103296aa43a` 2.6, `compute cb6adcc6da2613ff` 2.2, 76 alias copies 1.6, the skinning pass `55679a0547649d0b` 1.1. Next (A3): what `02384a60fda6f2d0` is and why it is slow (its dispatch size, what it binds: a capture at the shot, or the translated program offline) |
+| 60 | `2026-11-29_00-14-47` | A3: `VICTORY_SKIP_PIPELINES=02384a60fda6f2d0` (the decal heap's defragmentation left out); standing still from 00:17:35 | 83.6 ms (run 57 85.1), p95 86.3 (92.4) | **decals as always** (the user, after six minutes). About 1.5 ms a frame, not the timing run's 8.5: in a normal run the pass overlaps other work. Not a clean comparison: this build was without `place_constants` (taken out after run 57 by mistake), so the `+0xf0`/`+0xb0` fills waited again (20 to 40 ms a frame) and the submitting thread worked 57.5 ms (45). Next: the same with `place_constants` back (run 60b) |
+| 60b | `2026-11-29_00-29-49` | A3: `VICTORY_SKIP_PIPELINES=02384a60fda6f2d0` with `place_constants` back; standing still from 00:33:21 | **79.4 ms** (run 57 85.1), p95 **84.2** (92.4) | the first clean look: 5.7 ms a frame faster standing still, the submitting thread waits on the card 0.9 ms (10.1), `place_constants` 6 to 13 a frame, waiting for flights 0.1 ms, private 22.56 GB (22.99). Decals as always (the user). **But the first cutscene slow and stuttering** (the user; picture right): its first 20 world lines 6.1 fps on average, frames of 400 to 650 ms, against 8.3 (run 57) and 8.5 (run 60); the time is not in preparing (27 to 55 ms), copying back or waiting for flights, so most likely loading (textures waiting for room on the card, 15,000 to 22,000); one run each, so chance is not ruled out. One run: no speed claim. Next: the same again (run 61) |
+| 61 | `2026-11-29_00-39-37` | run 60b again; standing still from 00:42:15 | **83.1 ms** (60b 79.4, run 57 85.1), p95 93.6 | **the slow cutscene was chance**: its first 20 world lines 9.7 fps on average, the fastest of all (57: 8.3, 60: 8.5, 60b: 6.1). Leaving the defragmentation out: two runs about 81 ms against 85 (one run), 2 to 6 ms and inside the spread between runs: **no speed claim** (rule 3 wants three a side, alternating). Decals as always in both. Private 23.83 GB (2.4 GB free: other programs). Next: alternate with and without it, or take it on the picture alone |
+| 62 | `2026-11-29_00-46-54` | A3 series, the defragmentation **on**; standing still from 00:49:34 | **84.6 ms** (57: 85.1), p95 91.2 | the side with it so far 85.1 and 84.6, the side without 79.4 and 83.1. Private 23.18 GB |
+| 63 | `2026-11-29_00-53-37` | A3 series, the defragmentation **left out**; standing still 00:56:30 to 01:01:30 | **79.3 ms** (run 62 to 00:53:20: 83.5), p95 87.5 | the side without: 79.4, 83.1, 79.3; with: 85.1, 83.5 (run 62 measured to the end of its standing still). Private 23.82 GB |
 
 ---
 
