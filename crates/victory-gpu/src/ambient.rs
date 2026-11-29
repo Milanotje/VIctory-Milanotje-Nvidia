@@ -33,6 +33,16 @@
 //! The air of a room is lit by the same probes: without rays they hold the
 //! sky's light indoors too, a brown veil at sunset. `VICTORY_AMBIENT_AIR`
 //! bounds what the air scatters by a multiple of the light around.
+//!
+//! With the builder running the title traces its own light, and the stand-in
+//! stays out of it, unless `VICTORY_AMBIENT_RT=<least>,<most>`: then after
+//! the resolve the traced diffuse light is kept between `least` and `most`
+//! times the estimate (without rays the bounds are 1 and 4). While the
+//! structures the rays walk are partly wrong (copies over their neighbours in
+//! the loading, run 69b) the traced light goes black in places or blows out;
+//! the band keeps it near what the frame shows. The air stays the title's
+//! while rays run. After trustno1-coder/VIctory-NVIDIA `388714ee`, by hand
+//! (its band runs that tree's stand-in passes; this one runs ours).
 
 use std::sync::{Mutex, OnceLock};
 
@@ -97,9 +107,24 @@ fn set() -> Set {
     *SET.get_or_init(|| parse(&std::env::var("VICTORY_AMBIENT").unwrap_or_default()))
 }
 
-/// Whether the stand-in is on: set, and the title's rays find nothing.
+/// Whether the stand-in is on: set, and the title's rays find nothing, or
+/// they do and the band is set ([`band`]).
 pub(crate) fn on() -> bool {
-    set() != Set::Off && !crate::pipeline::builder_runs()
+    set() != Set::Off && (band().is_some() || !crate::pipeline::builder_runs())
+}
+
+/// `VICTORY_AMBIENT_RT=<least>,<most>`: the bounds of the traced diffuse
+/// light, as multiples of the estimate, while the builder runs; unset (or not
+/// two numbers with 0 < least <= most): the stand-in stays out of rays.
+fn band() -> Option<(f32, f32)> {
+    static SET: OnceLock<Option<(f32, f32)>> = OnceLock::new();
+    *SET.get_or_init(|| parse_band(&std::env::var("VICTORY_AMBIENT_RT").unwrap_or_default()))
+}
+
+fn parse_band(set: &str) -> Option<(f32, f32)> {
+    let mut parts = set.split(',').map(|p| p.trim().parse::<f32>().ok().filter(|v| v.is_finite()));
+    let (least, most) = (parts.next()??, parts.next()??);
+    (parts.next().is_none() && least > 0.0 && least <= most).then_some((least, most))
 }
 
 /// The most the air scatters, as a multiple of the light around
@@ -199,7 +224,7 @@ fn shade() -> [f32; 2] {
 }
 
 const SOURCE: &str = r#"
-#define RS "RootConstants(num32BitConstants=15, b0), DescriptorTable(SRV(t0)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2), UAV(u3)"
+#define RS "RootConstants(num32BitConstants=16, b0), DescriptorTable(SRV(t0)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2), UAV(u3)"
 #define CX 64
 #define CY 36
 #define CELLS (CX * CY)
@@ -209,7 +234,7 @@ cbuffer Set : register(b0) {
     float level; float constant; float strength; float radius;
     float near; float tan_y; uint width; uint height;
     float follow; float most; float air; uint probe;
-    float jump; float fresh; float dt;
+    float jump; float fresh; float dt; float least;
 };
 Texture2D<float> depth : register(t0);
 // Cells: the light they send out (then, at CELLS, the slow mean), from
@@ -420,7 +445,8 @@ void raise(uint3 at : SV_DispatchThreadID) {
     float top = max(dot(found, LUMA) * bound, 1e-6);
     float has = dot(was, LUMA);
     was *= min(1.0, top / max(has, 1e-6));
-    float3 written = max(was, found);
+    // No less than `least` times the estimate (1 without rays).
+    float3 written = max(was, found * least);
     light[p] = pack(written);
     if (probe != 0 && (at.x & 15) == 0 && (at.y & 15) == 0) {
         uint ignored;
@@ -555,6 +581,22 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     if role == Role::Air && (constant > 0.0 || air() == 0.0) {
         return false;
     }
+    // With rays the band's bounds (`on`: there is one), and the air stays
+    // the title's; without, at least the estimate and at most four times it.
+    let rays = crate::pipeline::builder_runs();
+    let (least, most) = match band() {
+        Some(bounds) if rays => bounds,
+        _ => (1.0f32, 4.0f32),
+    };
+    if rays && role == Role::Air {
+        return false;
+    }
+    if rays && role == Role::Resolve {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            tracing::info!(least, most, "the traced diffuse light is kept between these multiples of the stand-in's estimate (VICTORY_AMBIENT_RT)")
+        });
+    }
     static SAID: Mutex<u32> = Mutex::new(0);
     {
         let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
@@ -568,19 +610,20 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     list.keep(&pass.stats);
     let [strength, radius] = shade();
     let floats = [level, constant, strength, radius, 0.1, 0.45];
-    let mut words = [0u32; 15];
+    let mut words = [0u32; 16];
     for (to, v) in words.iter_mut().zip(floats) {
         *to = v.to_bits();
     }
     words[6] = views.size[0];
     words[7] = views.size[1];
     words[8] = follow(role).to_bits();
-    words[9] = 4.0f32.to_bits();
+    words[9] = most.to_bits();
     words[10] = air().to_bits();
     words[11] = u32::from(crate::lightprobe::on());
     words[12] = settle().map_or(0.0, |s| s.jump).to_bits();
     words[13] = settle().map_or(0.0, |s| s.fresh).to_bits();
     words[14] = (frame_ms(role) / 1000.0).to_bits();
+    words[15] = least.to_bits();
     let l = &list.list;
     // SAFETY: an open list with the heap of the views set; the title's
     // program has just used both views, so their textures are in the states
@@ -588,7 +631,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     unsafe {
         uav_barrier(l);
         l.SetComputeRootSignature(&pass.root);
-        l.SetComputeRoot32BitConstants(0, 15, words.as_ptr().cast(), 0);
+        l.SetComputeRoot32BitConstants(0, 16, words.as_ptr().cast(), 0);
         l.SetComputeRootDescriptorTable(1, views.depth);
         l.SetComputeRootDescriptorTable(2, views.image);
         l.SetComputeRootUnorderedAccessView(3, pass.cells.GetGPUVirtualAddress());
@@ -630,6 +673,19 @@ mod tests {
         assert_eq!(parse("0.8"), Set::Estimate(0.8));
         assert_eq!(parse("constant:0.3"), Set::Constant(0.3));
         assert_eq!(parse("constant:nan"), Set::Off);
+    }
+
+    #[test]
+    fn the_band_with_rays() {
+        assert_eq!(parse_band(""), None);
+        assert_eq!(parse_band("0.4,4"), Some((0.4, 4.0)));
+        assert_eq!(parse_band(" 0.7 , 1.5 "), Some((0.7, 1.5)));
+        assert_eq!(parse_band("1,1"), Some((1.0, 1.0)));
+        assert_eq!(parse_band("0.7"), None, "two numbers");
+        assert_eq!(parse_band("2,1"), None, "least above most");
+        assert_eq!(parse_band("0,4"), None, "no floor");
+        assert_eq!(parse_band("0.4,4,9"), None);
+        assert_eq!(parse_band("0.4,inf"), None);
     }
 
     #[test]

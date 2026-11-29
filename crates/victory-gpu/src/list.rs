@@ -249,6 +249,33 @@ fn pools() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_LIST_POOL").is_none_or(|v| v != "0"))
 }
 
+/// Whether a submitted list is left without a host list until it is reset
+/// (`VICTORY_LIST_LAZY=1`; off: it gets a new one at once, as before). Each
+/// submitted list, and with `VICTORY_THIN` each list of ours a recording went
+/// to, got a new host list at its submission that waited, open and empty, for
+/// the list's next reset: one from the idle pool, so with allocators that kept
+/// the room of their busiest recording (an allocator never shrinks; its
+/// `Reset` keeps what it took). Run 71 had 1,911 host lists alive, 59 of them
+/// idle and 223 in lists of ours waiting for a recording. Without one a list
+/// holds nothing until its reset takes one ([`reset`]); one submitted again
+/// without a reset runs nothing, as it ran an empty list before. After
+/// trustno1-coder/VIctory-NVIDIA `804fc9af`, by hand.
+#[cfg(windows)]
+pub(crate) fn lazy() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_LIST_LAZY").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("submitted lists keep no host list until their reset (VICTORY_LIST_LAZY)");
+        }
+        on
+    })
+}
+
+/// Since the start: host lists a list took at its reset ([`lazy`]).
+#[cfg(windows)]
+pub(crate) static LAZY_TAKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// A host list open for recording: one that has run, as a title's list is
 /// after its reset, or a new one. `want`: the uses of the recording it is
 /// for, if known ([`fit_on`]: the idle list whose room fits it best).
@@ -556,14 +583,19 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
         // SAFETY: one of our lists, closed and submitted: nothing records
         // into it until the title resets it.
         let list = unsafe { &mut *this.cast_mut().cast::<List>() };
-        // (Its next recording is likely the size of this one.)
-        let Some(fresh) = fresh_list(list.host.as_ref().map(|h| h.list.uses())) else {
-            continue;
+        let spare = if lazy() {
+            None
+        } else {
+            // (Its next recording is likely the size of this one.)
+            let Some(fresh) = fresh_list(list.host.as_ref().map(|h| h.list.uses())) else {
+                continue;
+            };
+            // A new host list is open; the title's next call on its list is a
+            // reset, which finds it so (or wants it closed).
+            fresh.leave_open();
+            Some(fresh)
         };
-        // A new host list is open; the title's next call on its list is a
-        // reset, which finds it so (or wants it closed).
-        fresh.leave_open();
-        let Some(host) = list.host.replace(fresh) else {
+        let Some(host) = std::mem::replace(&mut list.host, spare) else {
             continue;
         };
         // (Submitted again without a reset: it runs closed, empty.)
@@ -629,18 +661,23 @@ pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
             continue;
         }
         let list = this.cast_mut().cast::<List>();
-        // SAFETY: as below; only read.
-        let want = unsafe { (*list).host.as_ref().map(|h| h.list.uses()) };
-        let Some(fresh) = fresh_list(want) else {
-            continue;
+        let spare = if lazy() {
+            None
+        } else {
+            // SAFETY: as below; only read.
+            let want = unsafe { (*list).host.as_ref().map(|h| h.list.uses()) };
+            let Some(fresh) = fresh_list(want) else {
+                continue;
+            };
+            // A new host list is open; the title's next call on its list is a
+            // reset, which finds it so (or wants it closed).
+            fresh.leave_open();
+            Some(fresh)
         };
-        // A new host list is open; the title's next call on its list is a
-        // reset, which finds it so (or wants it closed).
-        fresh.leave_open();
         // SAFETY: one of our lists, closed and submitted: nothing records
         // into it until the title resets it.
         let (host, uploads, state) = unsafe {
-            let Some(host) = (*list).host.replace(fresh) else {
+            let Some(host) = std::mem::replace(&mut (*list).host, spare) else {
                 continue;
             };
             // (Submitted again without a reset: it runs closed, empty.)
@@ -841,6 +878,16 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
         let list = unsafe { &mut *this.cast_mut().cast::<List>() };
         list.earlier.clear();
         list.gate.clear();
+        // Left without a host list at its submission (`lazy`): it takes one
+        // now, as the submission would have left it.
+        if lazy()
+            && list.host.is_none()
+            && let Some(fresh) = fresh_list(None)
+        {
+            fresh.leave_open();
+            list.host = Some(fresh);
+            LAZY_TAKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
     }
     #[cfg(windows)]
     with_state(this, |host, state| {
@@ -1007,22 +1054,45 @@ fn buffer_range(buffer: This, offset: u64, len: u64) -> Option<*mut u8> {
 
 /// A copy of title memory that `list` records: on the card at its place in
 /// the list ([`crate::host::HostList::place_copy`]), or at submission.
+/// `taken`: a copy out of a size slot taken at the title's call
+/// ([`size_at_call`]).
 #[cfg(windows)]
-fn buffer_copy(this: This, list: &crate::host::HostList, to: *mut u8, from: *const u8, len: usize) {
+fn buffer_copy(this: This, list: &crate::host::HostList, to: *mut u8, from: *const u8, len: usize, taken: Option<(u64, u64)>) {
     if len == 0 {
         return;
     }
     let placed = list.place_copy(to as usize, from as usize, len);
     // (`VICTORY_BVH_SIZE_COPY=1`: a size the builder stores comes from title
-    // memory once the list has run.)
+    // memory once the list has run; `2`: so if the slot was not answered
+    // again since the call.)
     let late = !placed && crate::host::place::late_size_copy(to as usize, from as usize, len);
     if placed {
         with_state(this, |_, state| state.copied());
     } else if late {
-        list.defer_write(to, Written::From(from as u64), len);
+        let what = match taken {
+            Some((generation, answer)) => Written::Size { from: from as u64, generation, answer },
+            None => Written::From(from as u64),
+        };
+        list.defer_write(to, what, len);
     } else {
         list.defer_copy(to, from, len);
     }
+}
+
+/// With `VICTORY_BVH_SIZE_COPY=2` (`crate::host::place::sizes_at_call`): an
+/// 8-byte copy out of a slot the builder's compacted size is answered in,
+/// taken at the title's call (so with `VICTORY_THIN` at the call, not when the
+/// recording is translated): the slot's generation and answer then.
+#[cfg(windows)]
+pub(crate) fn size_at_call(src: This, src_offset: u64, len: u64) -> Option<(u64, u64)> {
+    if len != 8 || !crate::host::place::sizes_at_call() {
+        return None;
+    }
+    let (data, size) = crate::resource::buffer_bytes(src)?;
+    if src_offset.checked_add(len)? > size {
+        return None;
+    }
+    crate::dxr::answer_at(data as u64 + src_offset)
 }
 
 /// Buffer to buffer: both are host memory, copied at submission.
@@ -1035,14 +1105,28 @@ extern "system" fn copy_buffer_region(
     len: u64,
 ) {
     #[cfg(windows)]
+    copy_buffer_taken(this, dst, dst_offset, src, src_offset, len, size_at_call(src, src_offset, len));
+    #[cfg(not(windows))]
+    let _ = (this, dst, dst_offset, src, src_offset, len);
+}
+
+/// [`copy_buffer_region`] with what [`size_at_call`] took at the title's call.
+#[cfg(windows)]
+pub(crate) fn copy_buffer_taken(
+    this: This,
+    dst: This,
+    dst_offset: u64,
+    src: This,
+    src_offset: u64,
+    len: u64,
+    taken: Option<(u64, u64)>,
+) {
     if let Some(list) = host_list(this)
         && let Some(to) = buffer_range(dst, dst_offset, len)
         && let Some(from) = buffer_range(src, src_offset, len)
     {
-        buffer_copy(this, list, to, from, len as usize);
+        buffer_copy(this, list, to, from, len as usize, taken);
     }
-    #[cfg(not(windows))]
-    let _ = (this, dst, dst_offset, src, src_offset, len);
 }
 
 /// Whether one of two resources is a target in a stand-in format and the
@@ -1123,7 +1207,7 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
             crate::resource::buffer_bytes(dst),
             crate::resource::buffer_bytes(src),
         ) {
-            buffer_copy(this, list, to, from, a.min(b) as usize);
+            buffer_copy(this, list, to, from, a.min(b) as usize, None);
         }
     }
     #[cfg(not(windows))]

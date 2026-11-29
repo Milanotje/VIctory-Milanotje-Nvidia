@@ -840,6 +840,23 @@ pub(crate) enum Written {
     /// The bytes title memory holds at this address then (a buffer copy put
     /// behind the list, `crate::host::place::late_size_copy`).
     From(u64),
+    /// A copy out of a slot of the builder's sizes, taken at the title's call
+    /// (`crate::host::place::sizes_at_call`): as [`Written::From`] if no other
+    /// answer was put into the slot since (the answer's `generation`), else
+    /// the `answer` the slot held at the call.
+    Size { from: u64, generation: u64, answer: u64 },
+}
+
+/// Whether slot `from` holds no other answer than generation `generation`'s
+/// ([`Written::Size`]).
+#[cfg(windows)]
+fn same_size(from: u64, generation: u64) -> bool {
+    crate::dxr::same_answer(from, generation)
+}
+
+#[cfg(not(windows))]
+fn same_size(_: u64, _: u64) -> bool {
+    false
 }
 
 impl Written {
@@ -859,6 +876,13 @@ impl Written {
                     std::ptr::copy(src as *const u8, at, bytes)
                 };
                 return;
+            }
+            Written::Size { from, generation, answer } => {
+                if same_size(from, generation) {
+                    Written::From(from).write(at, bytes);
+                    return;
+                }
+                answer
             }
             Written::Value(v) => v,
             Written::GpuTimestamp => {

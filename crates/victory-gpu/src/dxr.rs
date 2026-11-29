@@ -299,6 +299,9 @@ extern "system" fn prebuild(this: *mut c_void, inputs: *const c_void, stream: *c
     }
 }
 
+/// How [`max_size`] knew a size: the one the builder told the title.
+const TOLD_TO_THE_TITLE: &str = "told to the title";
+
 /// The most bytes a structure of `inputs` can take, as the builder itself
 /// said: remembered from the title's prebuild call, else asked again when
 /// the title was seen to ask without a stream desc.
@@ -312,7 +315,7 @@ fn max_size(this: *mut c_void, inputs: &Inputs, at: u64) -> Option<(u64, &'stati
             .copied()
     });
     let size = match told {
-        Some(size) => (size, "told to the title"),
+        Some(size) => (size, TOLD_TO_THE_TITLE),
         None => {
             let real = REAL[PREBUILD].load(Ordering::Relaxed);
             if real == 0 || STREAMS[0].load(Ordering::Relaxed) == 0 || STREAMS[1].load(Ordering::Relaxed) != 0 {
@@ -327,6 +330,97 @@ fn max_size(this: *mut c_void, inputs: &Inputs, at: u64) -> Option<(u64, &'stati
         }
     };
     (size.0 != 0 && size.0 < 1 << 32).then_some(size)
+}
+
+/// What came of the batched builds since the last [`line`]: the calls, the
+/// compacted-size queries in their elements, those answered with the size
+/// told to the title or with one asked of the builder again, those left
+/// unanswered (no size known for the shape; the slot or the descs not
+/// readable; the slots' bound reached), elements passed over (implausible, or
+/// without postbuild descs), and late stores of the builder kept off answered
+/// slots ([`keep_answers`]). Run 69b's trace: answered slots took the
+/// builder's own compacted size a frame later all the same, and in the
+/// loading 59 MB of copies landed on others: these say which queries were
+/// left to the builder.
+/// With `VICTORY_BVH_SIZE_COPY=2` also the title's copies out of answered
+/// slots when their list has run: from title memory (no other answer was put
+/// into the slot since the copy), or the answer the copy was taken with.
+static COUNTS: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
+const BUILDS: usize = 0;
+const QUERIES: usize = 1;
+const BY_TOLD: usize = 2;
+const BY_ASKING: usize = 3;
+const NO_SIZE: usize = 4;
+const UNREADABLE: usize = 5;
+const FULL: usize = 6;
+const PASSED: usize = 7;
+const KEPT: usize = 8;
+const LATE_SAME: usize = 9;
+const LATE_ANSWER: usize = 10;
+
+fn count(what: usize) {
+    COUNTS[what].fetch_add(1, Ordering::Relaxed);
+}
+
+/// The line "compacted sizes at the builder's call" with [`COUNTS`] since the
+/// last one, when there were builds (the frame-rate line's turn).
+pub(crate) fn line() {
+    if !answers() || COUNTS[BUILDS].load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let c: Vec<u64> = COUNTS.iter().map(|n| n.swap(0, Ordering::Relaxed)).collect();
+    tracing::info!(
+        "compacted sizes at the builder's call since the last line (VICTORY_BVH_SIZE_ANSWER): {} batched builds, {} queries \
+         of a compacted size: {} answered with the size told to the title, {} with one asked again; not answered: {} \
+         without a size for the shape, {} not readable, {} past the slots' bound; {} elements passed over; {} late stores \
+         of the builder kept off answered slots; {} slots held; the title's copies out of them when their list had run \
+         (VICTORY_BVH_SIZE_COPY=2): {} from title memory, {} with the answer of their call (the slot answered again)",
+        c[BUILDS],
+        c[QUERIES],
+        c[BY_TOLD],
+        c[BY_ASKING],
+        c[NO_SIZE],
+        c[UNREADABLE],
+        c[FULL],
+        c[PASSED],
+        c[KEPT],
+        SLOTS.lock().unwrap_or_else(|e| e.into_inner()).len(),
+        c[LATE_SAME],
+        c[LATE_ANSWER],
+    );
+}
+
+/// Each answered slot's generation (how many answers were put into it) and
+/// its last answer, for `VICTORY_BVH_SIZE_COPY=2`
+/// (`crate::host::place::sizes_at_call`). Run 69b's loading asked 1,285
+/// compacted sizes into 387 slots, 653 of them in one frame: the ring of slots
+/// came round within a frame, and a copy out of a slot done after its list had
+/// run read the next structure's size. Never shrinks, so a generation never
+/// comes again (bounded by [`SLOTS_MOST`]).
+static ANSWERS: std::sync::LazyLock<Mutex<HashMap<u64, (u64, u64)>>> = std::sync::LazyLock::new(Mutex::default);
+
+fn note_answer(slot: u64, size: u64) {
+    let mut answers = ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
+    if answers.len() >= SLOTS_MOST && !answers.contains_key(&slot) {
+        return;
+    }
+    let held = answers.entry(slot).or_insert((0, 0));
+    *held = (held.0 + 1, size);
+}
+
+/// The generation and the answer slot `slot` holds now (what the title's
+/// copy out of it at its call stands for), if it was answered.
+pub(crate) fn answer_at(slot: u64) -> Option<(u64, u64)> {
+    ANSWERS.lock().unwrap_or_else(|e| e.into_inner()).get(&slot).copied()
+}
+
+/// When a copy out of `slot`, taken at generation `generation`, is done (its
+/// list has run): whether no other answer was put into the slot since, so
+/// that title memory holds the builder's size of the same structure.
+pub(crate) fn same_answer(slot: u64, generation: u64) -> bool {
+    let same = answer_at(slot).is_some_and(|(g, _)| g == generation);
+    count(if same { LATE_SAME } else { LATE_ANSWER });
+    same
 }
 
 /// Slots holding an answer of ours, and the span they lie in.
@@ -379,6 +473,7 @@ pub(crate) fn keep_answers(at: usize, title: &[u8], merged: &[u8]) -> Option<Vec
             continue;
         }
         kept.get_or_insert_with(|| merged.to_vec())[a..b].copy_from_slice(&title[a..b]);
+        count(KEPT);
     }
     kept
 }
@@ -391,32 +486,46 @@ fn put_answer(slot: u64, size: u64) {
 /// Writes the answer into each compacted-size slot of a batched build.
 fn answer_sizes(this: *mut c_void, n: u32, descs: u64) -> Vec<(u64, u64)> {
     let mut answered = Vec::new();
+    count(BUILDS);
     let Some(bytes) = title_bytes(descs, ELEMENT_BYTES * (n as usize).min(4096)) else {
+        count(UNREADABLE);
         return answered;
     };
     for (k, bytes) in bytes.chunks_exact(ELEMENT_BYTES).enumerate() {
         let Some(element) = Element::parse(bytes).filter(|e| e.desc.plausible() && (1..=8).contains(&e.postbuilds)) else {
+            count(PASSED);
             continue;
         };
         let Some(posts) = title_bytes(element.postbuild_descs, POSTBUILD_DESC_BYTES * element.postbuilds as usize) else {
+            count(UNREADABLE);
             continue;
         };
         for post in posts.chunks_exact(POSTBUILD_DESC_BYTES) {
             let (slot, kind) = (qword(post, 0), dword(post, 8));
-            if kind != COMPACTED_SIZE || title_bytes(slot, 8).is_none() {
+            if kind != COMPACTED_SIZE {
+                free_slot(slot);
+                continue;
+            }
+            count(QUERIES);
+            if title_bytes(slot, 8).is_none() {
+                count(UNREADABLE);
                 free_slot(slot);
                 continue;
             }
             let inputs_at = descs + (k * ELEMENT_BYTES + 8) as u64;
-            let Some((size, _)) = max_size(this, &element.desc.inputs, inputs_at) else {
+            let Some((size, how)) = max_size(this, &element.desc.inputs, inputs_at) else {
+                count(NO_SIZE);
                 free_slot(slot);
                 continue;
             };
             if !hold_slot(slot) {
+                count(FULL);
                 free_slot(slot);
                 continue;
             }
+            count(if how == TOLD_TO_THE_TITLE { BY_TOLD } else { BY_ASKING });
             put_answer(slot, size);
+            note_answer(slot, size);
             answered.push((slot, size));
         }
     }
@@ -659,15 +768,80 @@ mod tests {
         // A slot that held an older answer and is now asked for another
         // kind of information is the builder's again.
         assert!(hold_slot(slot(3)));
+        let counts = || COUNTS.iter().map(|n| n.swap(0, Ordering::Relaxed)).collect::<Vec<u64>>();
+        counts();
         let answered = answer_sizes(std::ptr::null_mut(), 3, elements.as_ptr() as u64);
         assert_eq!(answered, [(slot(0), 0x2000), (slot(1), 0x3000), (slot(2), 0x1000)]);
         assert_eq!(*slots, [0x2000, 0x3000, 0x1000, 0xAAAA]);
+        // One build, three queries of a compacted size (the fourth desc asks
+        // for something else), each asked again: the descs above hold one
+        // geometry for counts of two and three, so only the third has a
+        // shape, and the title was told no size for it.
+        let c = counts();
+        assert_eq!((c[BUILDS], c[QUERIES], c[BY_TOLD], c[BY_ASKING]), (1, 3, 0, 3));
+        assert_eq!((c[NO_SIZE], c[UNREADABLE], c[FULL], c[PASSED], c[KEPT]), (0, 0, 0, 0, 0));
         // The builder's stores land late: off the answered slots only.
         let title: Vec<u8> = slots.iter().flat_map(|s| s.to_le_bytes()).collect();
         let kept = keep_answers(slot(0) as usize, &title, &[0x77; 32]).unwrap();
         assert_eq!((&kept[..24], &kept[24..]), (&title[..24], &[0x77; 8][..]));
+        assert_eq!(counts()[KEPT], 3);
         for s in [slot(0), slot(1), slot(2)] {
             free_slot(s);
         }
+    }
+
+    #[test]
+    fn what_came_of_each_query_is_counted() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_slots();
+        REAL[PREBUILD].store(told as *const () as usize, Ordering::Relaxed);
+        let post = |slot: u64| {
+            let mut b = slot.to_le_bytes().to_vec();
+            b.extend(u64::from(COMPACTED_SIZE).to_le_bytes());
+            b
+        };
+        let mut slots = Box::new([0u64; 2]);
+        let base = slots.as_mut_ptr();
+        let slot = |k: usize| base.wrapping_add(k) as u64;
+        // The title is told the size of a shape of one geometry.
+        let shape = geometry_bytes(300, 120);
+        let asked = desc_bytes(0x100, 0xa, 1, shape.as_ptr() as u64);
+        let mut info = [0u64; 3];
+        prebuild(std::ptr::null_mut(), asked[8..].as_ptr().cast(), std::ptr::null(), info.as_mut_ptr());
+        // Built elsewhere with the same shape: told; a query into a slot at
+        // address 0: not readable; an element without postbuild descs: passed.
+        let same = geometry_bytes(300, 120);
+        let (ok, unreadable) = (post(slot(0)), post(0));
+        let elements = [
+            element_bytes(&desc_bytes(0xd_6000_0100, 0xa, 1, same.as_ptr() as u64), 1, ok.as_ptr() as u64),
+            element_bytes(&desc_bytes(0xd_6000_4100, 0xa, 1, same.as_ptr() as u64), 1, unreadable.as_ptr() as u64),
+            element_bytes(&desc_bytes(0xd_6000_8100, 0xa, 1, same.as_ptr() as u64), 0, 0),
+        ]
+        .concat();
+        COUNTS.iter().for_each(|n| n.store(0, Ordering::Relaxed));
+        let answered = answer_sizes(std::ptr::null_mut(), 3, elements.as_ptr() as u64);
+        assert_eq!(answered, [(slot(0), 0x1000)]);
+        let c: Vec<u64> = COUNTS.iter().map(|n| n.swap(0, Ordering::Relaxed)).collect();
+        assert_eq!((c[BUILDS], c[QUERIES], c[BY_TOLD], c[BY_ASKING]), (1, 2, 1, 0));
+        assert_eq!((c[UNREADABLE], c[PASSED], c[NO_SIZE], c[FULL]), (1, 1, 0, 0));
+        // A copy taken at the title's call stands for that answer: done when
+        // its list has run, it copies the slot while nothing else was put
+        // there, and writes the answer of its call once the slot is answered
+        // again (`VICTORY_BVH_SIZE_COPY=2`).
+        let (generation, answer) = answer_at(slot(0)).unwrap();
+        assert_eq!(answer, 0x1000);
+        // SAFETY: the test's own slots; the builder's late store of a size.
+        unsafe { base.write(0x800) };
+        let mut out = [0u8; 8];
+        let taken = crate::queue::Written::Size { from: slot(0), generation, answer };
+        taken.write(out.as_mut_ptr(), 8);
+        assert_eq!(u64::from_le_bytes(out), 0x800, "the builder's own size");
+        answer_sizes(std::ptr::null_mut(), 3, elements.as_ptr() as u64);
+        assert_eq!(answer_at(slot(0)).map(|a| a.0), Some(generation + 1));
+        taken.write(out.as_mut_ptr(), 8);
+        assert_eq!(u64::from_le_bytes(out), 0x1000, "the answer of its call");
+        let c: Vec<u64> = COUNTS.iter().map(|n| n.swap(0, Ordering::Relaxed)).collect();
+        assert_eq!((c[LATE_SAME], c[LATE_ANSWER]), (1, 1));
+        free_slot(slot(0));
     }
 }

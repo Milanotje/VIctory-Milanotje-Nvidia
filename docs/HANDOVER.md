@@ -1,4 +1,4 @@
-# Handover: where the NVIDIA work stands (2026-11-29, day)
+# Handover: where the NVIDIA work stands (2026-11-29, evening, after run 73)
 
 For a new session (or a new person) picking up this fork. Read this first, then
 [PLAN-NVIDIA.md](PLAN-NVIDIA.md) sections 0 to 2 and the work package you are given. The user's goals, in
@@ -14,7 +14,7 @@ frame rate. The plan was rewritten on 2026-11-28; its earlier history is in git
 - The game: `C:\Games\CTA6-CL\game_scarlett_master.exe` (`victory.toml` points there, git-ignored).
 - The PC: Ryzen 7 5800X, 32 GB RAM (page file 32-48 GB), RTX 3070 8 GB, driver 621.40, 1080p.
 - Build: `cargo build --locked --profile diag -p victory --features diagnostics` (about 1 minute,
-  `target\diag\victory.exe`; it fails while a run holds the exe). Translator version 6; the shader cache holds
+  `target\diag\victory.exe`; it fails while a run holds the exe). Translator version 7; the shader cache holds
   it (`victory shaders`, about two minutes, only after a version bump).
 - Fetched as read-only remotes: `trustno1` (trustno1-coder/VIctory-NVIDIA), `mahan` (MahanYTT/VIctory-NVIDIA-Next,
   on readmet3xt-lab's foxhound) and `sley`; never pushed to.
@@ -25,8 +25,9 @@ frame rate. The plan was rewritten on 2026-11-28; its earlier history is in git
 
 ## Where it stands
 
-Everything is committed and pushed (`a-publier`). Runs 46 to 67 are in the plan's section 4. The frame is
-75-80 ms standing still (run 67: 75.6 ms); the card is 99 % busy and sets it.
+Committed and pushed up to `26ecf0c` (`a-publier`); the research of 2026-11-29 (afternoon) below is not. Runs 46
+to 71 are in the plan's section 4. The frame is 75-80 ms standing still without rays (run 71: 75.0 ms), 101 ms
+with them; the card is 99 % busy and sets it.
 
 - **A4 solved** (run 57): the fills of constants behind a copy at its place are read on the card at their place
   (`host/place.rs` `place_constants`) and submissions are cut behind the copy's list (`VICTORY_PLACED_ORDER=1`);
@@ -50,6 +51,50 @@ ray tracing with trustno1-coder's three fixes of the structures' sizes and pages
 `memory.rs` `replaced`) and the node test as the GPU vendor's own emulation has it (translator 7); and
 `VICTORY_BIG_ALLOCS=1`, which names who reserves the big private blocks. Next: runs 68 (T26, RAM: whose are the
 blocks) and 69 (T27, ray tracing), plan section 2.1.
+
+**Runs 68 to 71 done** (plan section 4; committed and pushed at `26ecf0c`): the five 1 GiB blocks are the NVIDIA
+driver's (four of command memory, reserved from our `Host::new_list` and `Host::submit`, 3.2 GB; one its compiler's).
+Ray tracing runs at 101 ms a frame standing still (run 48: 136; without rays 75-82), the structures' sizes right
+standing still, but in the loading copies land on each other (59-80 MB written over) and the card is full (textures
+wait 5-6 s for room); private 24.5 GB with rays. T28 (`VICTORY_MEMORY_CARD_MB=768`) and T12 (`VICTORY_UP_QUEUE`)
+gave nothing and stay off.
+
+**2026-11-29 (afternoon), the research after them** (plan C6 and B10; built, tested, not run; uncommitted): the
+host lists are the biggest share of the PC's memory (1,911 alive; write-combined 8.4 GB and the driver's 3.2 GB
+go with them): `VICTORY_LIST_LAZY=1` (no new host list for a submitted list until its reset) and
+`VICTORY_LIST_LAG=<flights>` (lists that ran no longer wait the objects' 64-flight bury lag); for ray tracing the
+line `compacted sizes at the builder's call` (which queries were answered), `VICTORY_BVH_SIZE_COPY=2` (the
+title's copies out of the size slots taken at its call: in the loading the ring of 387 slots comes round within
+a frame, so a copy done after its list had run read the next structure's size) and
+`VICTORY_AMBIENT_RT=<least>,<most>` (the stand-in keeps the traced light in a band while rays run).
+
+**Run 72 (T29) done** (plan section 4): with rays, standing still, private 24.4 to 22.2 GB (host lists 1,911 to
+about 980, the driver's command memory 3.2 to 2.4 GB), flat; the frame 101.8 to 92.9 ms in one run with 7 % fewer
+draws (to confirm). Every compacted-size query answered; the loading's overlaps 74 to 42 MB, not gone. The picture
+looked good, but textures load slowly: 646 MB kept for render targets that never came (1,900 less their 1,254)
+put the card over the line where idle textures are let go, 234 a minute, 158 made again. Built after it (run in 73,
+off by default after 74): that room is given up once the targets have settled (`VICTORY_CARD_ROOM_FOR_TARGETS_SETTLE_MS`,
+readmet3xt-lab `21b040da`). Next: run 73 (T30, plan section 2.1), which also confirms the frame.
+
+**Run 73 (T30) done** (`2026-11-29_18-36-43`, plan section 4; nothing committed since `26ecf0c`): the targets' room
+was 0 standing still and textures made again fell from 158 to 9 a minute. The frame 100.1 ms with 6 % more draws:
+run 72's 92.9 ms was the place or chance, the list switches make the frame neither faster nor slower. Private
+23.0 GB (72: 22.2, runs 69/70 without the list switches: 24.4-24.5); host lists ~950 alive and the driver's command
+memory 2.4 GB again, so `VICTORY_LIST_LAZY=1` and `VICTORY_LIST_LAG=8` hold. The 0.8 GB over run 72 is the PC's
+memory shared with the card (7.8 against 7.1 GB: more write-combined and kernel-mapped 64 MB blocks), likely the
+textures the room no longer pushes off (a guess). The first cutscene stalled for up to 4.1 s a frame (72: 1.05),
+the title itself not submitting while the PC had about 2 GB free. One run: run 74 (T31) is the same with
+`VICTORY_CARD_ROOM_FOR_TARGETS_SETTLE_MS=0`. After run 73 (the user's choice) `VICTORY_LIST_LAZY=1` and
+`VICTORY_LIST_LAG=8` are in the NVIDIA profile (`play-logged.ps1`); run 74 was started before that, with them in
+its `-Extra`.
+
+**Run 74 (T31) done** (`2026-11-29_18-53-48`, plan section 4): run 73 with the room kept for the run
+(`VICTORY_CARD_ROOM_FOR_TARGETS_SETTLE_MS=0`). Private 22.6 GB (73: 23.0, 72: 22.2), the memory shared with the
+card 7.4 GB (73: 7.8), the cutscene's longest frame 0.8 s (73: 4.1), the frame 94.6 ms (73: 100.1); but textures
+made again 108 a minute (73: 9). Giving the room up costs some 0.4-0.8 GB of RAM and likely the cutscene's stalls
+(one run against two), and textures that waited did not show sooner: off by default since (the user's choice;
+`-Extra 'VICTORY_CARD_ROOM_FOR_TARGETS_SETTLE_MS=20000'` turns it on). Textures with rays still load slowly (the
+card full); a smaller fixed room (`VICTORY_CARD_ROOM_FOR_TARGETS_MB` below 1,900) is not measured yet.
 
 ## Run 46 (T1) done (kept for the history)
 

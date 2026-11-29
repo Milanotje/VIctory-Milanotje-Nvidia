@@ -556,7 +556,6 @@ plain! {
     DISPATCH_X dispatch_x = super::dispatch_x, (x: u32, y: u32, z: u32, flags: u32);
     DISPATCH_MESH dispatch_mesh = state::dispatch_mesh, (x: u32, y: u32, z: u32);
     DISPATCH_MESH_X dispatch_mesh_x = state::dispatch_mesh_x, (x: u32, flags: u64, indirect: u64, payload: u64);
-    COPY_BUFFER copy_buffer_region = super::copy_buffer_region, (dst: This, dst_offset: u64, src: This, src_offset: u64, len: u64);
     COPY_RESOURCE copy_resource = super::copy_resource, (dst: This, src: This);
     COPY_RESOURCE_X copy_resource_x = super::copy_resource_x, (dst: This, src: This, flags: u32);
     COPY_MEMORY copy_memory = super::copy_memory, (dst: u64, src: u64, len: u64, flags: u32);
@@ -590,6 +589,7 @@ const TARGETS: u64 = after(13);
 const CLEAR_RTV: u64 = after(14);
 const CLEAR_DSV: u64 = after(15);
 const COPY_TEXTURE: u64 = after(16);
+const COPY_BUFFER: u64 = after(17);
 
 /// The bytes of `count` things at `items` (none if null).
 fn bytes_of<'a, T>(items: *const T, count: usize) -> &'a [u8] {
@@ -661,6 +661,14 @@ extern "system" fn allocate_upload(this: This, size: u64, alignment: u64) -> *mu
     let place = unsafe { start.add(start.align_offset(align)) };
     front.put(UPLOAD, &[Box::into_raw(Box::new(block)) as u64]);
     place
+}
+/// Written down with what a copy out of a slot of the builder's sizes stands
+/// for at this call (`VICTORY_BVH_SIZE_COPY=2`, `super::size_at_call`): the
+/// slot's answer and its generation (0: none), which by the time the
+/// recording is translated may be another structure's.
+extern "system" fn copy_buffer_region(this: This, dst: This, dst_offset: u64, src: This, src_offset: u64, len: u64) {
+    let (generation, answer) = super::size_at_call(src, src_offset, len).unwrap_or((0, 0));
+    front(this).put(COPY_BUFFER, &[dst as u64, dst_offset, src as u64, src_offset, len, generation, answer]);
 }
 extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> u32 {
     if !barriers.is_null() {
@@ -841,6 +849,11 @@ fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool)
                 super::barrier(list, n as u32, at_or(w, 1));
             }
             BARRIER_GROUPS => super::barrier_groups(list, n as u32, std::ptr::null()),
+            COPY_BUFFER => {
+                let word = |i: usize| w.get(i).copied().unwrap_or(0);
+                let taken = (word(5) != 0).then(|| (word(5), word(6)));
+                super::copy_buffer_taken(list, word(0) as This, word(1), word(2) as This, word(3), word(4), taken);
+            }
             VIEWPORTS => state::viewports(list, n as u32, at(w, 1, n)),
             SCISSORS => state::scissors(list, n as u32, at(w, 1, n)),
             BLEND_FACTOR => state::blend_factor(list, at(w, 1, n)),

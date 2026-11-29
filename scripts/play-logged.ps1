@@ -124,6 +124,13 @@ if (-not $NoCardProfile -and $cardName -match 'NVIDIA') {
     $cardProfile.VICTORY_WINDOW_KB = '1024'
     $cardProfile.VICTORY_WINDOW_TAILS = '1'
     $cardProfile.VICTORY_D3D12_DRED = 'faults'
+    # Runs 72 and 73 against 69 and 70 (ten minutes standing still, with rays; plan C6, T29/T30): a submitted
+    # list takes no new host list until its reset, and host lists that ran are reused 8 flights after they
+    # landed, not after the objects' 64: host lists alive 1,911 -> about 950, the driver's command memory
+    # 3.2-3.4 -> 2.4 GB, private 24.4-24.5 -> 22.2 and 23.0 GB; the frame neither faster nor slower (92.9 and
+    # 100.1 ms against 101.8 and 102.9, run 73 with 6 % more draws); the picture fine (the user, run 72).
+    $cardProfile.VICTORY_LIST_LAZY = '1'
+    $cardProfile.VICTORY_LIST_LAG = '8'
 }
 foreach ($k in $cardProfile.Keys) { $settings[$k] = $cardProfile[$k] }
 if ($CaptureWorld) { $settings.VICTORY_CAPTURE_WORLD = '1' }

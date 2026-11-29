@@ -240,10 +240,34 @@ fn shaders_own(src: usize, len: usize) -> Option<std::sync::Arc<Shadow>> {
 /// copy on the card at the copy's place, as a declared one is. Off, such a
 /// source counts as the title's CPU's, and the copy takes the bytes title
 /// memory has at submission: the sizes from before the builder stored them.
-/// After trustno1-coder/VIctory-NVIDIA `655611b6`.
+/// After trustno1-coder/VIctory-NVIDIA `655611b6`. `2` as well, with
+/// [`sizes_at_call`].
 pub(crate) fn by_address_sources() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_BVH_SIZE_COPY").is_some_and(|v| v == "1"))
+    size_copy() != 0
+}
+
+/// `VICTORY_BVH_SIZE_COPY=2`: as `1`, and an 8-byte copy out of a slot the
+/// builder's compacted size is answered in (`crate::dxr`) is taken at the
+/// title's call: with the slot's answer then and its generation. When its
+/// list has run it copies title memory, the builder's own size, only if no
+/// other answer was put into the slot since; else it writes the answer of its
+/// call, the most that structure may take. A copy done after its list had run
+/// read whatever the slot held then: in the loading the ring of slots came
+/// round within a frame (run 69b: 653 queries in one frame, 387 slots), and
+/// some 370 copies were made of other structures' sizes, onto their
+/// neighbours.
+pub(crate) fn sizes_at_call() -> bool {
+    size_copy() == 2
+}
+
+/// `VICTORY_BVH_SIZE_COPY`: 0 (unset or another value), 1 or 2.
+fn size_copy() -> u8 {
+    static MODE: OnceLock<u8> = OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("VICTORY_BVH_SIZE_COPY").ok().as_deref().map(str::trim) {
+        Some("1") => 1,
+        Some("2") => 2,
+        _ => 0,
+    })
 }
 
 /// Whether a source's host copy is the shaders' ([`shaders_own`]): written by

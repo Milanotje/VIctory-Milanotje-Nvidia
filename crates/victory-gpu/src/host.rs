@@ -634,6 +634,41 @@ fn bury_lag() -> u64 {
     })
 }
 
+/// How many flights the host lists of a flight that landed wait before they
+/// are reset and kept for reuse (`VICTORY_LIST_LAG=<flights>`; unset: as long
+/// as objects let go wait, [`bury_lag`]). The lag was made for objects (the
+/// device losses of 2026-11-25 were reads in memory given back seconds
+/// before) and given to the lists that ran as well. A landed list runs nothing
+/// any more, and what it names stays as long as before: textures and windows
+/// the title let go wait for the bury lag on their own ([`retire`]), and its
+/// scratch memory goes to the next list's commands. At 64 flights, some 17 a
+/// frame in run 71, about four frames of host lists waited (some 200 a frame),
+/// each with its allocators: about as many lists as the title records in
+/// four frames, alive for nothing.
+fn list_lag() -> usize {
+    static LAG: OnceLock<usize> = OnceLock::new();
+    *LAG.get_or_init(|| {
+        let lag = parse_list_lag(std::env::var("VICTORY_LIST_LAG").ok().as_deref(), bury_lag());
+        if lag as u64 != bury_lag() {
+            tracing::info!(lag, bury = bury_lag(), "host lists that ran are reset after this many flights (VICTORY_LIST_LAG)");
+        }
+        lag
+    })
+}
+
+/// `VICTORY_LIST_LAG`'s meaning: a number of flights, else `bury`.
+fn parse_list_lag(set: Option<&str>, bury: u64) -> usize {
+    set.and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(bury as usize)
+}
+
+/// For the memory line: the flights whose host lists wait for [`list_lag`]
+/// after they landed, the host lists in them, and the lag.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn landed_lists() -> (usize, usize, usize) {
+    let line = line();
+    (line.landed.len(), line.landed.iter().map(|(lists, _)| lists.len()).sum(), list_lag())
+}
+
 /// Drops what waited for submissions up to `finished` ([`bury_lag`]). The
 /// numbers come in order, but for threads that overtake each other: one of
 /// those is dropped a little later than it could be.
@@ -3624,7 +3659,7 @@ pub(crate) fn settle_for_fence() {
 fn land() {
     let landed: Vec<_> = {
         let mut line = line();
-        let n = line.landed.len().saturating_sub(bury_lag() as usize);
+        let n = line.landed.len().saturating_sub(list_lag());
         line.landed.drain(..n).collect()
     };
     for (lists, order) in landed {
@@ -9705,6 +9740,7 @@ impl Meter {
             #[cfg(feature = "diagnostics")]
             spans::line(frames);
             fresh_open_line(frames);
+            crate::dxr::line();
             crate::shadow::back_line(frames);
             #[cfg(feature = "diagnostics")]
             split_line(frames);
@@ -11833,6 +11869,15 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
         assert_eq!(ram_idle_ms(Some(0)), 2_000);
         // Missing falls back to normal
         assert_eq!(ram_idle_ms(None), 10_000);
+    }
+
+    #[test]
+    fn landed_lists_wait_as_many_flights_as_asked() {
+        use super::parse_list_lag;
+        assert_eq!(parse_list_lag(None, 64), 64);
+        assert_eq!(parse_list_lag(Some(" 8 "), 64), 8);
+        assert_eq!(parse_list_lag(Some("0"), 64), 0);
+        assert_eq!(parse_list_lag(Some("eight"), 16), 16);
     }
 }
 

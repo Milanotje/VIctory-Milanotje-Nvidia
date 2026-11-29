@@ -1971,9 +1971,22 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
 /// 238), and the queue was refused from the first world frame on. With
 /// their room kept, the queue stops that much earlier while the world
 /// loads and gets it back as the targets are made.
+///
+/// Once the world's targets are made (half of the reserve or more) and have
+/// not grown by 64 MiB for `VICTORY_CARD_ROOM_FOR_TARGETS_SETTLE_MS` (unset or
+/// 0: kept for the run), nothing is kept (readmet3xt-lab `21b040da`). Run 72
+/// (ray tracing): the targets held 1,254 MB of the profile's 1,900, and the
+/// 646 MB kept for targets that never came put the card over the line where
+/// idle textures are let go (85 % of the budget): 234 let go and 158 made
+/// again a minute standing still, textures late. The reserve comes back when
+/// the targets grow by 64 MiB again (a new scene's), for as long again.
+/// Off by default after runs 73 and 74: at 20,000 textures made again fell to
+/// 9 a minute, but private rose 0.4-0.8 GB (the title's card memory held in
+/// the PC's), the first cutscene stalled up to 4.1 s a frame (0.8 and 1.05
+/// with the room kept) and textures that waited showed later (8.0 s).
 #[cfg(windows)]
 pub(crate) fn targets_room_kept() -> u64 {
-    use std::sync::atomic::Ordering::Relaxed;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     let most = *MOST.get_or_init(|| {
         std::env::var("VICTORY_CARD_ROOM_FOR_TARGETS_MB")
@@ -1981,9 +1994,51 @@ pub(crate) fn targets_room_kept() -> u64 {
             .and_then(|v| v.trim().parse::<u64>().ok())
             .map_or(3072 << 20, |mb| mb.min(8192) << 20)
     });
+    static SETTLE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let settle = *SETTLE.get_or_init(|| {
+        std::env::var("VICTORY_CARD_ROOM_FOR_TARGETS_SETTLE_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(0)
+    });
     // Every host texture's bytes less those of the copies the title fills.
     let targets = HOST_TEXTURES[1].load(Relaxed).saturating_sub(KINDS[1].load(Relaxed));
-    most.saturating_sub(targets)
+    // The targets' bytes at their last change of 64 MiB or more, and when
+    // they last grew by that much.
+    static GREW: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    let now = crate::host::now_ms();
+    let (last, since) = targets_seen(GREW[0].load(Relaxed), GREW[1].load(Relaxed), targets, now);
+    GREW[0].store(last, Relaxed);
+    GREW[1].store(since, Relaxed);
+    targets_kept(most, targets, now.saturating_sub(since), settle)
+}
+
+/// [`targets_room_kept`]'s record of the targets' bytes (`last`) and of when
+/// they last grew by 64 MiB (`since`, ms), with `targets` now: a fall of
+/// 64 MiB lowers the record (so that growing back counts as growth), a growth
+/// of 64 MiB raises it and restarts the clock.
+#[cfg(any(windows, test))]
+fn targets_seen(last: u64, since: u64, targets: u64, now: u64) -> (u64, u64) {
+    const STEP: u64 = 64 << 20;
+    if targets >= last.saturating_add(STEP) {
+        (targets, now)
+    } else if targets.saturating_add(STEP) <= last {
+        (targets, since)
+    } else {
+        (last, since)
+    }
+}
+
+/// What [`targets_room_kept`] keeps of `most`: what the targets do not hold
+/// yet, or nothing once they hold half of it or more and have not grown for
+/// `settle` ms (`still_ms`; `settle` 0: always kept).
+#[cfg(any(windows, test))]
+fn targets_kept(most: u64, targets: u64, still_ms: u64, settle: u64) -> u64 {
+    if settle > 0 && targets >= most / 2 && still_ms >= settle {
+        0
+    } else {
+        most.saturating_sub(targets)
+    }
 }
 
 /// [`room`] as it was at most a tenth of a second ago, for a question
@@ -4815,6 +4870,32 @@ float4 lit() : SV_Target { return 1.0; }
         assert_eq!(texture_floor_bytes(Some(12 * GIB)), 2 * GIB);
         assert_eq!(texture_floor_bytes(Some(24 * GIB)), 2 * GIB);
         assert_eq!(texture_floor_bytes(Some(32 * GIB)), 2 * GIB);
+    }
+
+    /// The room kept for render targets goes once the world's targets are
+    /// made and have stopped growing, and comes back when they grow again.
+    #[test]
+    fn room_for_targets_is_given_up_once_they_settle() {
+        const MIB: u64 = 1 << 20;
+        // The NVIDIA profile's 1,900 MB; run 72's targets held 1,254 MB.
+        let most = 1900 * MIB;
+        // Before the world: kept, however long.
+        assert_eq!(targets_kept(most, 600 * MIB, 60_000, 20_000), 1300 * MIB);
+        // The world's first frames: still growing.
+        assert_eq!(targets_kept(most, 1254 * MIB, 5_000, 20_000), 646 * MIB);
+        // Settled: nothing kept.
+        assert_eq!(targets_kept(most, 1254 * MIB, 20_000, 20_000), 0);
+        // `VICTORY_CARD_ROOM_FOR_TARGETS_SETTLE_MS=0`: kept as before.
+        assert_eq!(targets_kept(most, 1254 * MIB, 600_000, 0), 646 * MIB);
+
+        // Growth of 64 MiB restarts the clock; less does not.
+        assert_eq!(targets_seen(1200 * MIB, 1_000, 1250 * MIB, 9_000), (1200 * MIB, 1_000));
+        assert_eq!(targets_seen(1200 * MIB, 1_000, 1264 * MIB, 9_000), (1264 * MIB, 9_000));
+        // A fall lowers the record without restarting it, so growing back
+        // counts as growth.
+        let (last, since) = targets_seen(1254 * MIB, 1_000, 400 * MIB, 9_000);
+        assert_eq!((last, since), (400 * MIB, 1_000));
+        assert_eq!(targets_seen(last, since, 1254 * MIB, 30_000), (1254 * MIB, 30_000));
     }
 
     /// A placed texture viewed from a later level has a host copy of that

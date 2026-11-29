@@ -1157,7 +1157,9 @@ fn log_memory() {
          fills: {} alive {:.0} MB ({} of them placed), {} let go {:.0} MB and {} made again \
          {:.0} MB since the start; {} host copies made in all; passes that made none for lack of \
          room: {}; the card: {:.0} MB in use of a budget of {:.0} MB, {:.0} MB of the PC's memory \
-         shared with it in use",
+         shared with it in use; weighed against the card beside its use: {} MB of texture blocks free, \
+         {} MB kept for render targets (VICTORY_CARD_ROOM_FOR_TARGETS_SETTLE_MS), {} MB for card \
+         copies of title buffers",
         census[2],
         mb(census[3]),
         census[0],
@@ -1174,6 +1176,9 @@ fn log_memory() {
         mb(card[1]),
         mb(card[0]),
         mb(card[3]),
+        crate::pool::texture_room() >> 20,
+        crate::resource::targets_room_kept() >> 20,
+        crate::shadow::card_room_kept() >> 20,
     );
     {
         let [textures, staging] = pool;
@@ -1310,16 +1315,23 @@ fn log_memory() {
     );
     let pooled: Vec<u64> = crate::host::PRELUDE_POOL.iter().map(|n| n.load(Relaxed)).collect();
     let trims: Vec<u64> = crate::host::ALLOCATOR_TRIMS.iter().map(|n| n.load(Relaxed)).collect();
+    let (flights, landed, lag) = crate::host::landed_lists();
     tracing::info!(
         "memory, command memory: preludes taken again from the pool since the start {}, given back {}, let go \
          past the spares {}, spare now {} (VICTORY_PRELUDE_POOL); allocators taken anew since the start: of host \
-         lists {}, of preludes {} (VICTORY_ALLOCATOR_TRIM)",
+         lists {}, of preludes {} (VICTORY_ALLOCATOR_TRIM); host lists that ran and wait before their reset {} in \
+         {} flights (VICTORY_LIST_LAG: {} flights); host lists taken at a reset since the start {} (VICTORY_LIST_LAZY: {})",
         pooled[0],
         pooled[1],
         pooled[2],
         crate::host::spare_preludes(),
         trims[0],
         trims[1],
+        landed,
+        flights,
+        lag,
+        crate::list::LAZY_TAKEN.load(Relaxed),
+        if crate::list::lazy() { "on" } else { "off" },
     );
     // Round 3: whether windows hold the same memory more than once (they
     // can, once they are cut finer than 4 MiB), and how many host lists
