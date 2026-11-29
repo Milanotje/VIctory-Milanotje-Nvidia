@@ -80,7 +80,8 @@ remembered choices (none are remembered now: `%LOCALAPPDATA%\victory\launcher.js
 on the command line; `-PrintCommand` only shows what it would run. It starts `scripts\play-logged.ps1`, which still
 works alone (`-More @{NAME='value'}`). The NVIDIA profile in `play-logged.ps1`: `VICTORY_SHARED_POOL=1`,
 `VICTORY_PIPELINE_SLOW_WORKERS=5`, `VICTORY_CARD_ROOM_FOR_TARGETS_MB=1900`, `VICTORY_CARD_BUFFERS_MIN_MB=1`,
-`VICTORY_TEXTURE_MAX=512`, `VICTORY_TEXTURE_LOOK_MS=500`, `VICTORY_PLACED_ORDER=1` (since run 57), DLSS when NVIDIA's Streamline files are in
+`VICTORY_TEXTURE_MAX=512`, `VICTORY_TEXTURE_LOOK_MS=500`, `VICTORY_PLACED_ORDER=1` (since run 57),
+`VICTORY_SKIP_PIPELINES=02384a60fda6f2d0` (the decal defragmentation left out, since run 64; A3), DLSS when NVIDIA's Streamline files are in
 `Documents\streamline`, `VICTORY_D3D12_DRED=light`, `VICTORY_AMBIENT=0.8`; every run also gets `VICTORY_ASK_DIR`
 (`<run>\ask`) and `VICTORY_CAPTURE_TRIGGER=1`; `victory warm --used` runs before each start. The launcher adds
 `VICTORY_VRAM_HEADROOM_MB=512`.
@@ -217,7 +218,7 @@ Tests and the asset policy pass. **On by default**, so run 46 (T1) runs all of t
 
 ### 2.1 The next runs
 
-Runs 46 to 63 are done (section 4). Next, in order:
+Runs 46 to 64 are done (section 4). Next, in order:
 
 | Run | Test | Start it with | For |
 |---|---|---|---|
@@ -226,7 +227,7 @@ Runs 46 to 63 are done (section 4). Next, in order:
 | ~~61~~ | A3 | done (section 4): leaving the defragmentation out, about 2 to 6 ms, not proven; the picture fine |
 | ~~62~~ | A3, with | `scripts\launcher.ps1 -NoGui -Exe C:\Games\CTA6-CL\game_scarlett_master.exe -Console series-s -RayTracing:$false -Resolution auto -RenderScale auto -DlssPreset default -FpsCap title` | the decal defragmentation **on** (as run 57): the second run of that side |
 | ~~63~~ | A3, without | `scripts\launcher.ps1 -NoGui -Exe C:\Games\CTA6-CL\game_scarlett_master.exe -Console series-s -RayTracing:$false -Resolution auto -RenderScale auto -DlssPreset default -FpsCap title -Extra 'VICTORY_SKIP_PIPELINES=02384a60fda6f2d0'` | **left out**: the third of that side (60b, 61) |
-| **64** | A3, with | as run 62 | **on**: the third of that side (57, 62). Then the medians of the six standing windows: a speed claim if the sides do not overlap |
+| ~~64~~ | A3, with | as run 62 | done (section 4): the sides do not overlap; leaving the defragmentation out is about 5 ms a frame faster standing still; in the NVIDIA profile since |
 
 Run 58 (done as 58b): stand still at the usual place for five minutes (note the time); read private and RAM free against run 57
 (22.94 GB, standing from 23:29:16), `host lists alive`, the line `submissions with a copy at its place in the
@@ -403,7 +404,10 @@ pass), "until it is fast"; nothing newer on GitHub (2026-11-29). Here diagnostic
 `VICTORY_SKIP_PIPELINES=02384a60fda6f2d0`. Test (run 60): standing still against run 57, and a picture check of
 decals (marks on walls and roads, posters, blood) over some minutes: a heap never defragmented may lose decals
 once it is full. If it holds: take trustno1's leave-out switch (`672442b`, release builds too) into the profile; making
-the program fast (a wave64 meeting without spinning) is the real fix.
+the program fast (a wave64 meeting without spinning) is the real fix. **Measured** (runs 57 to 64, three a side,
+alternating): 85.1 ms median with it, 79.4 without, the sides not overlapping; decals as always in every run of six
+minutes or so. `VICTORY_SKIP_PIPELINES=02384a60fda6f2d0` is in the NVIDIA profile since 2026-11-29 (diagnostics
+builds, which `play-logged.ps1` runs). Still open: decals over a long session, and release builds (trustno1's switch).
 
 ### A4: The submitting thread
 With DLSS it worked 51 to 54 ms a frame and waited about 0 ms (runs 38 to 42); run 45 (not a timing run) waited
@@ -724,6 +728,7 @@ The full table of runs 1 to 44 is in `git show 2283c5a:docs/PLAN-NVIDIA.md` (sec
 | 61 | `2026-11-29_00-39-37` | run 60b again; standing still from 00:42:15 | **83.1 ms** (60b 79.4, run 57 85.1), p95 93.6 | **the slow cutscene was chance**: its first 20 world lines 9.7 fps on average, the fastest of all (57: 8.3, 60: 8.5, 60b: 6.1). Leaving the defragmentation out: two runs about 81 ms against 85 (one run), 2 to 6 ms and inside the spread between runs: **no speed claim** (rule 3 wants three a side, alternating). Decals as always in both. Private 23.83 GB (2.4 GB free: other programs). Next: alternate with and without it, or take it on the picture alone |
 | 62 | `2026-11-29_00-46-54` | A3 series, the defragmentation **on**; standing still from 00:49:34 | **84.6 ms** (57: 85.1), p95 91.2 | the side with it so far 85.1 and 84.6, the side without 79.4 and 83.1. Private 23.18 GB |
 | 63 | `2026-11-29_00-53-37` | A3 series, the defragmentation **left out**; standing still 00:56:30 to 01:01:30 | **79.3 ms** (run 62 to 00:53:20: 83.5), p95 87.5 | the side without: 79.4, 83.1, 79.3; with: 85.1, 83.5 (run 62 measured to the end of its standing still). Private 23.82 GB |
+| 64 | `2026-11-29_01-13-40` | A3 series, the defragmentation **on**; standing still 01:16:04 to 01:21:04 | **85.5 ms** (63: 79.3), p95 92.7 (87.5) | **the sides do not overlap**: with it 85.1, 83.5, 85.5 (median 85.1); without 79.4, 83.1, 79.3 (median 79.4): about 5.7 ms a frame (7 %) faster without, though 61 and 62 lie only 0.4 ms apart. The card still 99 % busy; the submitting thread waits on it 7.2 ms a frame (63: 0.8, 60b: 0.9), the defragmentation's card time. Private 23.20 GB |
 
 ---
 

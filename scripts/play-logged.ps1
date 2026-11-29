@@ -107,6 +107,10 @@ if (-not $NoCardProfile -and $cardName -match 'NVIDIA') {
     # (plan A4). The two fills no longer wait for flights (25-45 ms a frame before), the submitting thread
     # works 45 instead of 69 ms; the frame the same (85.3 against 84.3 ms, the card sets it), p95 105 -> 93.
     $cardProfile.VICTORY_PLACED_ORDER = '1'
+    # Runs 60b, 61, 63 against 57, 62, 64 (three a side, alternating, standing still): the decal heap's
+    # defragmentation (CS_DefragHeap_ComputeRelocations, plan A3) left out: 85.1 -> 79.4 ms median, the sides
+    # not overlapping; decals as always over some six minutes. Diagnostics builds only (target\diag).
+    $cardProfile.VICTORY_SKIP_PIPELINES = '02384a60fda6f2d0'
 }
 foreach ($k in $cardProfile.Keys) { $settings[$k] = $cardProfile[$k] }
 if ($CaptureWorld) { $settings.VICTORY_CAPTURE_WORLD = '1' }
